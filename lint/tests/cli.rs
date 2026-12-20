@@ -339,6 +339,7 @@ fn missing_cargo_executable_is_reported_as_failed_analysis() {
         .arg("--trust-cargo-execution")
         .arg("--allow-network")
         .env("PATH", &empty_path)
+        .env("RUSTUP_HOME", empty_path.join("missing-rustup"))
         .output()
         .unwrap();
 
@@ -386,6 +387,8 @@ fn failed_cargo_process_is_reported_without_becoming_a_source_finding() {
     permissions.set_mode(0o755);
     fs::set_permissions(&cargo, permissions).unwrap();
 
+    let host_path = std::env::var("PATH").unwrap_or_default();
+    let path = format!("{}:/usr/bin:/bin:{host_path}", fake_bin.display());
     let output = primo()
         .arg("lint")
         .arg(&project)
@@ -393,7 +396,7 @@ fn failed_cargo_process_is_reported_without_becoming_a_source_finding() {
         .arg("json")
         .arg("--trust-cargo-execution")
         .arg("--allow-network")
-        .env("PATH", &fake_bin)
+        .env("PATH", path)
         .output()
         .unwrap();
 
@@ -438,7 +441,8 @@ fn cargo_processes_are_terminated_when_the_configured_deadline_expires() {
     permissions.set_mode(0o755);
     fs::set_permissions(&cargo, permissions).unwrap();
 
-    let path = format!("{}:/usr/bin:/bin", fake_bin.display());
+    let host_path = std::env::var("PATH").unwrap_or_default();
+    let path = format!("{}:/usr/bin:/bin:{host_path}", fake_bin.display());
     let output = primo()
         .arg("lint")
         .arg(&project)
@@ -498,6 +502,7 @@ fn truncated_cargo_output_is_reported_as_partial_analysis() {
         "[package]\nname = \"output-limit-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     )
     .unwrap();
+    fs::write(project.join("Cargo.lock"), "version = 3\n").unwrap();
     fs::write(project.join("src/lib.rs"), "pub fn ready() {}\n").unwrap();
 
     let fake_bin = directory.path().join("fake-bin");
@@ -508,7 +513,8 @@ fn truncated_cargo_output_is_reported_as_partial_analysis() {
     permissions.set_mode(0o755);
     fs::set_permissions(&cargo, permissions).unwrap();
 
-    let path = format!("{}:/usr/bin:/bin", fake_bin.display());
+    let host_path = std::env::var("PATH").unwrap_or_default();
+    let path = format!("{}:/usr/bin:/bin:{host_path}", fake_bin.display());
     let output = primo()
         .arg("lint")
         .arg(&project)

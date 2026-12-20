@@ -24,7 +24,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo bench --locked --package primo-lint --bench lint_scale
 ```
 
-Cargo-based project checks are disabled unless a trusted caller explicitly authorizes them. Repository lint configuration cannot grant execution, select a security profile, allow network access, or raise execution limits. Network access is denied by default; the local profile is not an operating-system sandbox.
+Cargo-based project checks are disabled unless a trusted caller explicitly authorizes them. Repository lint configuration cannot grant execution, select a security profile, allow network access, or raise execution limits. Network access is denied by default. When explicitly authorized in the local profile, dependency acquisition uses a separate `cargo fetch --locked` step and subsequent checks run offline; this does not sandbox build scripts. Cargo uses a private per-run temporary Cargo home and target directories with an allowlisted environment; this is not an operating-system sandbox.
 
 ## Documentation
 

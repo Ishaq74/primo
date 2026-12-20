@@ -1,14 +1,13 @@
-use crate::limits::{MAX_DIAGNOSTICS_PER_ANALYZER, MAX_SOURCE_FILE_BYTES};
-use crate::model::{AnalyzerResult, AnalyzerStatus, Diagnostic, FindingKind, Severity};
 use crate::execution::{
     CancellationToken, ExecutionBroker, ExecutionError, ExecutionOutput, ExecutionRequest,
 };
-use crate::security::{ExecutionDecision, PolicyError};
+use crate::limits::{MAX_DIAGNOSTICS_PER_ANALYZER, MAX_SOURCE_FILE_BYTES};
+use crate::model::{AnalyzerResult, AnalyzerStatus, Diagnostic, FindingKind, Severity};
+use crate::security::{ExecutionDecision, ExternalOperation, PolicyError};
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
     fs,
-    io::Read,
     path::{Path, PathBuf},
 };
 use syn::{
@@ -22,6 +21,7 @@ pub fn analyze(
     target: &Path,
     broker: &ExecutionBroker,
     cancellation: CancellationToken,
+    dependency_decision: Result<ExecutionDecision, PolicyError>,
     execution_decision: Result<ExecutionDecision, PolicyError>,
     timeout_seconds: u64,
 ) -> AnalyzerResult {
@@ -66,6 +66,22 @@ pub fn analyze(
         };
     }
 
+    let acquisition = match dependency_decision {
+        Ok(decision) => decision,
+        Err(error) => {
+            return AnalyzerResult {
+                analyzer: "rust".to_owned(),
+                status: if native_failures.is_empty() {
+                    AnalyzerStatus::Skipped
+                } else {
+                    AnalyzerStatus::Partial
+                },
+                message: Some(format!("Cargo dependency preparation was refused: {error}")),
+                diagnostics,
+            };
+        }
+    };
+
     let decision = match execution_decision {
         Ok(decision) => decision,
         Err(error) => {
@@ -96,7 +112,14 @@ pub fn analyze(
     let mut failed_roots = 0_usize;
 
     for root in roots {
-        let result = analyze_root(root.clone(), timeout_seconds, &decision, broker, &cancellation);
+        let result = analyze_root(
+            root.clone(),
+            timeout_seconds,
+            &acquisition,
+            &decision,
+            broker,
+            &cancellation,
+        );
         diagnostics.extend(result.diagnostics);
         match result.status {
             AnalyzerStatus::Completed => completed_roots += 1,
@@ -424,9 +447,45 @@ impl<'ast> Visit<'ast> for NativeRustVisitor<'_> {
     }
 }
 
+fn has_cargo_lockfile(root: &Path) -> bool {
+    if root.join("Cargo.lock").is_file() {
+        return true;
+    }
+
+    let manifest = fs::read_to_string(root.join("Cargo.toml"))
+        .ok()
+        .and_then(|content| toml::from_str::<toml::Value>(&content).ok());
+
+    if let Some(workspace_path) = manifest
+        .as_ref()
+        .and_then(|value| value.get("package"))
+        .and_then(|value| value.get("workspace"))
+        .and_then(toml::Value::as_str)
+    {
+        return root.join(workspace_path).join("Cargo.lock").is_file();
+    }
+
+    for ancestor in root.ancestors().skip(1) {
+        let ancestor_manifest = ancestor.join("Cargo.toml");
+        if !ancestor_manifest.is_file() {
+            continue;
+        }
+        let is_workspace = fs::read_to_string(ancestor_manifest)
+            .ok()
+            .and_then(|content| toml::from_str::<toml::Value>(&content).ok())
+            .is_some_and(|value| value.get("workspace").is_some());
+        if is_workspace {
+            return ancestor.join("Cargo.lock").is_file();
+        }
+    }
+
+    false
+}
+
 fn analyze_root(
     root: PathBuf,
     timeout_seconds: u64,
+    acquisition: &ExecutionDecision,
     decision: &ExecutionDecision,
     broker: &ExecutionBroker,
     cancellation: &CancellationToken,
@@ -435,9 +494,51 @@ fn analyze_root(
     let mut failures = Vec::new();
     let mut completed_checks = 0_usize;
 
+    if has_cargo_lockfile(&root) {
+        match run_cargo(
+            &root,
+            ExternalOperation::DependencyAcquisition,
+            &["fetch", "--locked"],
+            acquisition,
+            broker,
+            cancellation,
+            timeout_seconds,
+        ) {
+            Ok(output) if output.status.success() => {}
+            Ok(output) => {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return AnalyzerResult {
+                    analyzer: "rust".to_owned(),
+                    status: AnalyzerStatus::Failed,
+                    message: Some(format!(
+                        "Cargo dependency acquisition exited with {}: {}{}",
+                        output.status,
+                        truncate(&format!("{stdout}{stderr}"), 1_000),
+                        if output_was_truncated(&output) {
+                            " (output truncated)"
+                        } else {
+                            ""
+                        }
+                    )),
+                    diagnostics,
+                };
+            }
+            Err(error) => {
+                return AnalyzerResult {
+                    analyzer: "rust".to_owned(),
+                    status: AnalyzerStatus::Failed,
+                    message: Some(format!("Cargo dependency acquisition failed: {error}")),
+                    diagnostics,
+                };
+            }
+        }
+    }
+
     match run_cargo(
         &root,
-        &["check", "--locked", "--message-format=json"],
+        ExternalOperation::CargoVerification,
+        &["check", "--locked", "--offline", "--message-format=json"],
         decision,
         broker,
         cancellation,
@@ -457,7 +558,7 @@ fn analyze_root(
                 failures.push(format!(
                     "cargo check exited with {}: {}",
                     output.status,
-                    truncate(&String::from_utf8_lossy(&output.stderr), 1_000)
+                    truncate(&process_output(&output), 1_000)
                 ));
             }
             diagnostics.extend(parsed);
@@ -467,9 +568,11 @@ fn analyze_root(
 
     match run_cargo(
         &root,
+        ExternalOperation::CargoVerification,
         &[
             "clippy",
             "--locked",
+            "--offline",
             "--all-targets",
             "--message-format=json",
             "--",
@@ -506,7 +609,7 @@ fn analyze_root(
                     failures.push(format!(
                         "cargo clippy exited with {}: {}",
                         output.status,
-                        truncate(&String::from_utf8_lossy(&output.stderr), 1_000)
+                        truncate(&process_output(&output), 1_000)
                     ));
                 }
                 diagnostics.extend(parsed);
@@ -517,6 +620,7 @@ fn analyze_root(
 
     match run_cargo(
         &root,
+        ExternalOperation::CargoVerification,
         &["fmt", "--all", "--", "--check"],
         decision,
         broker,
@@ -592,6 +696,7 @@ fn cargo_root(target: &Path) -> Option<PathBuf> {
 
 fn run_cargo(
     root: &Path,
+    operation: ExternalOperation,
     arguments: &[&str],
     decision: &ExecutionDecision,
     broker: &ExecutionBroker,
@@ -599,13 +704,25 @@ fn run_cargo(
     timeout_seconds: u64,
 ) -> Result<ExecutionOutput, ExecutionError> {
     let request = ExecutionRequest::cargo(
+        operation,
         root,
         arguments,
         timeout_seconds,
         decision.resource_limits().max_output_bytes,
-    )
+    )?
     .with_cancellation(cancellation.clone());
     broker.execute(decision, request)
+}
+
+fn process_output(output: &ExecutionOutput) -> String {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    match (stdout.is_empty(), stderr.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => stdout.into_owned(),
+        (true, false) => stderr.into_owned(),
+        (false, false) => format!("{stdout}\n{stderr}"),
+    }
 }
 
 fn normalize_diagnostic_paths(diagnostics: &mut [Diagnostic], root: &Path) {

@@ -1,42 +1,36 @@
 //! Central process-execution boundary for Primo Lint.
 //!
-//! The broker is a control point, not a sandbox. The current system runner
-//! inherits the host environment; policy and environment hardening are separate
-//! follow-up work. No analyzer should create a process directly.
+//! The broker is a control point, not a sandbox. Cargo runs from an isolated
+//! working directory with an explicit environment allowlist. Build scripts
+//! still execute with the host user's filesystem and network permissions in
+//! the local profile; platform isolation is a separate layer.
 
 use crate::security::{ExecutionDecision, ExternalOperation};
 use std::{
-    ffi::OsString,
-    fmt,
+    collections::BTreeMap,
+    env,
+    ffi::{OsStr, OsString},
+    fmt, fs,
     io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
 };
+use tempfile::TempDir;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExternalProgram {
     Cargo,
 }
 
-impl ExternalProgram {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Cargo => "cargo",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EnvironmentPolicy {
-    /// Temporary compatibility behavior. Issue #16 replaces this with a
-    /// minimal, explicitly constructed environment.
-    InheritHost,
+    CargoAllowlist,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -61,7 +55,7 @@ pub(crate) struct ExecutionRequest {
     operation: ExternalOperation,
     program: ExternalProgram,
     arguments: Vec<OsString>,
-    working_directory: PathBuf,
+    manifest_path: PathBuf,
     environment: EnvironmentPolicy,
     timeout: Duration,
     max_output_bytes: usize,
@@ -75,21 +69,31 @@ impl ExecutionRequest {
     }
 
     pub(crate) fn cargo(
-        working_directory: &Path,
+        operation: ExternalOperation,
+        manifest_root: &Path,
         arguments: &[&str],
         timeout_seconds: u64,
         max_output_bytes: usize,
-    ) -> Self {
-        Self {
-            operation: ExternalOperation::CargoVerification,
+    ) -> Result<Self, ExecutionError> {
+        let manifest_path =
+            fs::canonicalize(manifest_root.join("Cargo.toml")).map_err(|error| {
+                ExecutionError::Environment {
+                    message: format!(
+                        "resolving Cargo manifest {}: {error}",
+                        manifest_root.join("Cargo.toml").display()
+                    ),
+                }
+            })?;
+        Ok(Self {
+            operation,
             program: ExternalProgram::Cargo,
             arguments: arguments.iter().map(OsString::from).collect(),
-            working_directory: working_directory.to_path_buf(),
-            environment: EnvironmentPolicy::InheritHost,
+            manifest_path,
+            environment: EnvironmentPolicy::CargoAllowlist,
             timeout: Duration::from_secs(timeout_seconds),
             max_output_bytes,
             cancellation: CancellationToken::default(),
-        }
+        })
     }
 }
 
@@ -146,10 +150,23 @@ pub(crate) struct ExecutionOutput {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ExecutionError {
-    Spawn { program: &'static str, message: String },
-    Io { stage: &'static str, message: String },
-    ReaderPanicked { stream: &'static str },
-    TimedOut { seconds: u64 },
+    Environment {
+        message: String,
+    },
+    Spawn {
+        program: &'static str,
+        message: String,
+    },
+    Io {
+        stage: &'static str,
+        message: String,
+    },
+    ReaderPanicked {
+        stream: &'static str,
+    },
+    TimedOut {
+        seconds: u64,
+    },
     InvalidDecision,
     Cancelled,
 }
@@ -157,6 +174,12 @@ pub(crate) enum ExecutionError {
 impl fmt::Display for ExecutionError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Environment { message } => {
+                write!(
+                    formatter,
+                    "could not prepare controlled Cargo environment: {message}"
+                )
+            }
             Self::Spawn { program, message } => {
                 write!(formatter, "could not start {program}: {message}")
             }
@@ -165,7 +188,10 @@ impl fmt::Display for ExecutionError {
                 write!(formatter, "{stream} reader thread panicked")
             }
             Self::TimedOut { seconds } => {
-                write!(formatter, "Cargo command exceeded the {seconds} second execution limit")
+                write!(
+                    formatter,
+                    "Cargo command exceeded the {seconds} second execution limit"
+                )
             }
             Self::InvalidDecision => {
                 formatter.write_str("execution decision does not authorize this request")
@@ -186,9 +212,12 @@ pub(crate) struct ExecutionBroker {
 }
 
 impl ExecutionBroker {
-    pub(crate) fn system() -> Self {
+    pub(crate) fn system(project_root: &Path) -> Self {
         Self {
-            runner: Box::new(SystemProcessRunner),
+            runner: Box::new(SystemProcessRunner {
+                project_root: project_root.to_path_buf(),
+                environment: Mutex::new(None),
+            }),
         }
     }
 
@@ -211,23 +240,758 @@ impl ExecutionBroker {
     }
 }
 
-struct SystemProcessRunner;
+struct CargoEnvironment {
+    home_path: PathBuf,
+    target_base: PathBuf,
+    target_directories: BTreeMap<PathBuf, TempDir>,
+    cargo: PathBuf,
+    variables: BTreeMap<OsString, OsString>,
+    // Drop this last, after per-project target directories have been removed.
+    _home: TempDir,
+}
+
+impl CargoEnvironment {
+    fn new(project_root: &Path) -> Result<Self, ExecutionError> {
+        let project_root = canonical_project_root(project_root)?;
+        let host_path = env::var_os("PATH").unwrap_or_default();
+        let host_home = env::var_os("HOME")
+            .or_else(|| env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
+        if host_home.as_ref().is_some_and(|path| !path.is_absolute()) {
+            return Err(ExecutionError::Environment {
+                message: "HOME/USERPROFILE must be an absolute path".to_owned(),
+            });
+        }
+        let rustup_home = match env::var_os("RUSTUP_HOME") {
+            Some(path) => {
+                let path = PathBuf::from(path);
+                if !path.is_absolute() {
+                    return Err(ExecutionError::Environment {
+                        message: "RUSTUP_HOME must be an absolute path".to_owned(),
+                    });
+                }
+                if !path.is_dir() {
+                    return Err(ExecutionError::Environment {
+                        message: format!("RUSTUP_HOME is not a directory: {}", path.display()),
+                    });
+                }
+                reject_project_path(&path, &project_root, "RUSTUP_HOME")?;
+                let resolved =
+                    fs::canonicalize(&path).map_err(|error| ExecutionError::Environment {
+                        message: format!("resolving RUSTUP_HOME {}: {error}", path.display()),
+                    })?;
+                reject_project_path(&resolved, &project_root, "RUSTUP_HOME")?;
+                Some(resolved)
+            }
+            None => {
+                if let Some(path) = host_home
+                    .map(|home| home.join(".rustup"))
+                    .filter(|path| path.is_dir())
+                {
+                    reject_project_path(&path, &project_root, "RUSTUP_HOME")?;
+                    Some(
+                        fs::canonicalize(&path).map_err(|error| ExecutionError::Environment {
+                            message: format!("resolving Rustup home {}: {error}", path.display()),
+                        })?,
+                    )
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(path) = rustup_home.as_deref() {
+            reject_project_path(path, &project_root, "RUSTUP_HOME")?;
+        }
+        let home = tempfile::Builder::new()
+            .prefix("primo-cargo-")
+            .tempdir()
+            .map_err(|error| ExecutionError::Environment {
+                message: format!("creating temporary Cargo home: {error}"),
+            })?;
+        if home.path().starts_with(&project_root) {
+            return Err(ExecutionError::Environment {
+                message: "temporary Cargo home must not be inside the analyzed project".to_owned(),
+            });
+        }
+        let home_path =
+            fs::canonicalize(home.path()).map_err(|error| ExecutionError::Environment {
+                message: format!("resolving temporary Cargo home: {error}"),
+            })?;
+        if home_path.starts_with(&project_root) {
+            return Err(ExecutionError::Environment {
+                message: "temporary Cargo home must not be inside the analyzed project".to_owned(),
+            });
+        }
+        ensure_no_cargo_config_ancestors(&home_path)?;
+        ensure_no_rustup_override_ancestors(&home_path)?;
+
+        let rustup_toolchain = resolve_rustup_toolchain(
+            rustup_home.as_deref(),
+            env::var_os("RUSTUP_TOOLCHAIN"),
+            &home_path,
+            &host_path,
+            &project_root,
+        )?;
+        let cargo_from_path = resolve_executable("cargo", &host_path, &project_root);
+
+        let (cargo, rustc, rustdoc, rustfmt, cargo_fmt, cargo_clippy, toolchain_bin) =
+            if let Some(rustup_home) = rustup_home.as_deref() {
+                let toolchain =
+                    rustup_toolchain
+                        .as_deref()
+                        .ok_or_else(|| ExecutionError::Environment {
+                            message: "Rustup home exists but no toolchain could be selected"
+                                .to_owned(),
+                        })?;
+                if Path::new(toolchain).is_absolute() {
+                    reject_project_path(Path::new(toolchain), &project_root, "Rustup toolchain")?;
+                }
+                let bin = resolve_toolchain_bin(rustup_home, toolchain)?;
+                reject_project_path(&bin, &project_root, "Rustup toolchain")?;
+                let cargo = match cargo_from_path {
+                    Ok(path) => path,
+                    Err(_) => resolve_executable("cargo", bin.as_os_str(), &project_root)?,
+                };
+                (
+                    cargo.clone(),
+                    resolve_adjacent_or_toolchain("rustc", &cargo, &bin, &project_root),
+                    resolve_adjacent_or_toolchain("rustdoc", &cargo, &bin, &project_root),
+                    resolve_adjacent_or_toolchain("rustfmt", &cargo, &bin, &project_root),
+                    resolve_adjacent_or_toolchain("cargo-fmt", &cargo, &bin, &project_root),
+                    resolve_adjacent_or_toolchain("cargo-clippy", &cargo, &bin, &project_root),
+                    Some(bin),
+                )
+            } else {
+                (
+                    cargo_from_path?,
+                    resolve_executable("rustc", &host_path, &project_root).ok(),
+                    resolve_executable("rustdoc", &host_path, &project_root).ok(),
+                    resolve_executable("rustfmt", &host_path, &project_root).ok(),
+                    resolve_executable("cargo-fmt", &host_path, &project_root).ok(),
+                    resolve_executable("cargo-clippy", &host_path, &project_root).ok(),
+                    None,
+                )
+            };
+
+        let target_dir = home_path.join("target");
+        fs::create_dir(&target_dir).map_err(|error| ExecutionError::Environment {
+            message: format!("creating isolated target directory: {error}"),
+        })?;
+        let temporary_directory = home_path.join("tmp");
+        fs::create_dir(&temporary_directory).map_err(|error| ExecutionError::Environment {
+            message: format!("creating isolated temporary directory: {error}"),
+        })?;
+
+        let mut path_directories = Vec::new();
+        if let Some(bin) = toolchain_bin.as_deref() {
+            add_path_directory(&mut path_directories, bin, &project_root);
+        }
+        add_parent(&mut path_directories, &cargo, &project_root);
+        for executable in [&rustc, &rustdoc, &rustfmt, &cargo_fmt, &cargo_clippy]
+            .into_iter()
+            .flatten()
+        {
+            add_parent(&mut path_directories, executable, &project_root);
+        }
+
+        #[cfg(unix)]
+        {
+            for system_path in ["/usr/bin", "/bin", "/usr/local/bin"] {
+                add_path_directory(&mut path_directories, Path::new(system_path), &project_root);
+            }
+            for directory in env::split_paths(&host_path) {
+                if [
+                    "cc",
+                    "clang",
+                    "cmake",
+                    "pkg-config",
+                    "make",
+                    "ninja",
+                    "git",
+                    "python3",
+                    "perl",
+                ]
+                .iter()
+                .any(|tool| directory.join(tool).is_file())
+                {
+                    add_path_directory(&mut path_directories, &directory, &project_root);
+                }
+            }
+        }
+
+        #[cfg(windows)]
+        {
+            if let Some(system_root) = env::var_os("SystemRoot") {
+                let root = PathBuf::from(system_root);
+                add_path_directory(&mut path_directories, &root.join("System32"), &project_root);
+                add_path_directory(&mut path_directories, &root, &project_root);
+            }
+            for directory in env::split_paths(&host_path) {
+                if [
+                    "link.exe",
+                    "cl.exe",
+                    "clang.exe",
+                    "cmake.exe",
+                    "ninja.exe",
+                    "git.exe",
+                ]
+                .iter()
+                .any(|tool| directory.join(tool).is_file())
+                {
+                    add_path_directory(&mut path_directories, &directory, &project_root);
+                }
+            }
+        }
+
+        let path =
+            env::join_paths(&path_directories).map_err(|error| ExecutionError::Environment {
+                message: format!("constructing tool PATH: {error}"),
+            })?;
+        let mut variables = BTreeMap::new();
+        let isolated_home = home_path.as_os_str().to_os_string();
+        variables.insert(OsString::from("HOME"), isolated_home.clone());
+        variables.insert(OsString::from("CARGO_HOME"), isolated_home);
+        variables.insert(OsString::from("PATH"), path);
+        variables.insert(OsString::from("CARGO_TERM_COLOR"), OsString::from("never"));
+        variables.insert(OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("1"));
+        variables.insert(OsString::from("GIT_TERMINAL_PROMPT"), OsString::from("0"));
+
+        #[cfg(windows)]
+        variables.insert(
+            OsString::from("USERPROFILE"),
+            home_path.as_os_str().to_os_string(),
+        );
+
+        for key in ["SystemRoot", "WINDIR"] {
+            if let Some(value) = env::var_os(key) {
+                variables.insert(OsString::from(key), value);
+            }
+        }
+        for key in ["TEMP", "TMP", "TMPDIR"] {
+            variables.insert(
+                OsString::from(key),
+                temporary_directory.as_os_str().to_os_string(),
+            );
+        }
+
+        #[cfg(windows)]
+        for key in [
+            "INCLUDE",
+            "LIB",
+            "LIBPATH",
+            "VCToolsInstallDir",
+            "VSINSTALLDIR",
+            "VCINSTALLDIR",
+            "WindowsSdkDir",
+            "WindowsSDKVersion",
+            "UniversalCRTSdkDir",
+            "UCRTVersion",
+            "Platform",
+            "VisualStudioVersion",
+        ] {
+            if let Some(value) = env::var_os(key) {
+                variables.insert(OsString::from(key), value);
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        for key in ["SDKROOT", "DEVELOPER_DIR"] {
+            if let Some(value) = env::var_os(key) {
+                variables.insert(OsString::from(key), value);
+            }
+        }
+
+        if let Some(path) = rustup_home {
+            variables.insert(
+                OsString::from("RUSTUP_HOME"),
+                path.as_os_str().to_os_string(),
+            );
+        }
+        if let Some(toolchain) = rustup_toolchain {
+            variables.insert(OsString::from("RUSTUP_TOOLCHAIN"), toolchain);
+        }
+        for (key, executable) in [("RUSTC", rustc), ("RUSTDOC", rustdoc), ("RUSTFMT", rustfmt)] {
+            if let Some(path) = executable {
+                variables.insert(OsString::from(key), path.into_os_string());
+            }
+        }
+
+        Ok(Self {
+            home_path,
+            target_base: target_dir,
+            target_directories: BTreeMap::new(),
+            cargo,
+            variables,
+            _home: home,
+        })
+    }
+}
+
+impl CargoEnvironment {
+    fn target_dir_for(&mut self, manifest_root: &Path) -> Result<PathBuf, ExecutionError> {
+        let root =
+            fs::canonicalize(manifest_root).map_err(|error| ExecutionError::Environment {
+                message: format!(
+                    "resolving Cargo manifest root {}: {error}",
+                    manifest_root.display()
+                ),
+            })?;
+        if let Some(directory) = self.target_directories.get(&root) {
+            return Ok(directory.path().to_path_buf());
+        }
+        let directory = tempfile::Builder::new()
+            .prefix("project-target-")
+            .tempdir_in(&self.target_base)
+            .map_err(|error| ExecutionError::Environment {
+                message: format!("creating per-project target directory: {error}"),
+            })?;
+        let path = directory.path().to_path_buf();
+        self.target_directories.insert(root, directory);
+        Ok(path)
+    }
+}
+
+fn canonical_project_root(path: &Path) -> Result<PathBuf, ExecutionError> {
+    let canonical = fs::canonicalize(path).map_err(|error| ExecutionError::Environment {
+        message: format!(
+            "resolving analyzed project path {}: {error}",
+            path.display()
+        ),
+    })?;
+    let fallback = if canonical.is_dir() {
+        canonical.clone()
+    } else {
+        canonical
+            .parent()
+            .ok_or_else(|| ExecutionError::Environment {
+                message: "analyzed project path has no parent directory".to_owned(),
+            })?
+            .to_path_buf()
+    };
+    let mut current = fallback.as_path();
+    loop {
+        if current.join("Cargo.toml").is_file() {
+            return Ok(current.to_path_buf());
+        }
+        match current.parent() {
+            Some(parent) => current = parent,
+            None => return Ok(fallback),
+        }
+    }
+}
+
+fn reject_project_path(
+    path: &Path,
+    project_root: &Path,
+    label: &str,
+) -> Result<(), ExecutionError> {
+    let resolved_inside_project = fs::canonicalize(path)
+        .map(|resolved| resolved.starts_with(project_root))
+        .unwrap_or(false);
+    if path.starts_with(project_root) || resolved_inside_project {
+        return Err(ExecutionError::Environment {
+            message: format!(
+                "{label} resolves inside the analyzed project: {}",
+                path.display()
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn ensure_no_cargo_config_ancestors(directory: &Path) -> Result<(), ExecutionError> {
+    for ancestor in directory.ancestors() {
+        let cargo_directory = ancestor.join(".cargo");
+        for name in ["config", "config.toml"] {
+            let config = cargo_directory.join(name);
+            if config.exists() {
+                return Err(ExecutionError::Environment {
+                    message: format!(
+                        "Cargo configuration outside the isolated home was found at {}",
+                        config.display()
+                    ),
+                });
+            }
+        }
+    }
+    for name in ["config", "config.toml"] {
+        let config = directory.join(name);
+        if config.exists() {
+            return Err(ExecutionError::Environment {
+                message: format!(
+                    "unexpected Cargo home configuration at {}",
+                    config.display()
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn resolve_toolchain_bin(rustup_home: &Path, toolchain: &OsStr) -> Result<PathBuf, ExecutionError> {
+    let requested = toolchain.to_string_lossy();
+    let requested_path = Path::new(requested.as_ref());
+    if requested_path.is_absolute() {
+        let bin = requested_path.join("bin");
+        if bin.is_dir() {
+            return fs::canonicalize(&bin).map_err(|error| ExecutionError::Environment {
+                message: format!(
+                    "resolving custom Rust toolchain at {}: {error}",
+                    bin.display()
+                ),
+            });
+        }
+        return Err(ExecutionError::Environment {
+            message: format!(
+                "custom Rust toolchain has no bin directory: {}",
+                bin.display()
+            ),
+        });
+    }
+    let toolchains = rustup_home.join("toolchains");
+    let exact = toolchains.join(requested.as_ref()).join("bin");
+    if exact.is_dir() {
+        return fs::canonicalize(&exact).map_err(|error| ExecutionError::Environment {
+            message: format!("resolving Rustup toolchain at {}: {error}", exact.display()),
+        });
+    }
+
+    let prefix = format!("{requested}-");
+    let mut matches = fs::read_dir(&toolchains)
+        .map_err(|error| ExecutionError::Environment {
+            message: format!(
+                "reading Rustup toolchains at {}: {error}",
+                toolchains.display()
+            ),
+        })?
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with(&prefix) || name == requested.as_ref()
+        })
+        .map(|entry| entry.path().join("bin"))
+        .filter(|path| path.is_dir())
+        .collect::<Vec<_>>();
+    matches.sort();
+    if matches.len() != 1 {
+        return Err(ExecutionError::Environment {
+            message: format!(
+                "Rustup toolchain {requested} did not resolve to exactly one installed toolchain"
+            ),
+        });
+    }
+    fs::canonicalize(&matches[0]).map_err(|error| ExecutionError::Environment {
+        message: format!(
+            "resolving Rustup toolchain at {}: {error}",
+            matches[0].display()
+        ),
+    })
+}
+
+fn ensure_no_rustup_override_ancestors(directory: &Path) -> Result<(), ExecutionError> {
+    for ancestor in directory.ancestors() {
+        for name in ["rust-toolchain", "rust-toolchain.toml"] {
+            let override_file = ancestor.join(name);
+            if override_file.exists() {
+                return Err(ExecutionError::Environment {
+                    message: format!(
+                        "Rustup override outside the analyzed project was found at {}",
+                        override_file.display()
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn resolve_rustup_toolchain(
+    rustup_home: Option<&Path>,
+    requested: Option<OsString>,
+    working_directory: &Path,
+    host_path: &OsStr,
+    project_root: &Path,
+) -> Result<Option<OsString>, ExecutionError> {
+    if let Some(requested) = requested {
+        if rustup_home.is_none() {
+            return Err(ExecutionError::Environment {
+                message: "RUSTUP_TOOLCHAIN requires a valid RUSTUP_HOME".to_owned(),
+            });
+        }
+        return Ok(Some(requested));
+    }
+    let Some(rustup_home) = rustup_home else {
+        return Ok(None);
+    };
+
+    // Rustup documents settings.toml as an internal format. Query its CLI
+    // from the isolated working directory instead of parsing that file.
+    let rustup = resolve_executable("rustup", host_path, project_root)?;
+    let (stdout, _stderr) = run_rustup_probe(&rustup, rustup_home, working_directory)?;
+    let active = String::from_utf8_lossy(&stdout);
+    parse_active_toolchain(&active).map(Some)
+}
+
+fn run_rustup_probe(
+    rustup: &Path,
+    rustup_home: &Path,
+    working_directory: &Path,
+) -> Result<(Vec<u8>, Vec<u8>), ExecutionError> {
+    let mut command = Command::new(rustup);
+    command
+        .args(["show", "active-toolchain"])
+        .current_dir(working_directory)
+        .env_clear()
+        .env("RUSTUP_HOME", rustup_home)
+        .env("HOME", working_directory)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    command.env("USERPROFILE", working_directory);
+    #[cfg(windows)]
+    for key in ["SystemRoot", "WINDIR"] {
+        if let Some(value) = env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| ExecutionError::Environment {
+            message: format!("starting Rustup toolchain discovery: {error}"),
+        })?;
+    let stdout = match child.stdout.take() {
+        Some(stdout) => stdout,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ExecutionError::Environment {
+                message: "Rustup stdout pipe was not created".to_owned(),
+            });
+        }
+    };
+    let stderr = match child.stderr.take() {
+        Some(stderr) => stderr,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ExecutionError::Environment {
+                message: "Rustup stderr pipe was not created".to_owned(),
+            });
+        }
+    };
+    let stdout_reader = thread::spawn(move || read_bounded(stdout, 8 * 1024));
+    let stderr_reader = thread::spawn(move || read_bounded(stderr, 8 * 1024));
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err(ExecutionError::Environment {
+                    message: format!("waiting for Rustup toolchain discovery: {error}"),
+                });
+            }
+        }
+        if started.elapsed() >= Duration::from_secs(5) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout_reader.join();
+            let _ = stderr_reader.join();
+            return Err(ExecutionError::Environment {
+                message: "Rustup toolchain discovery exceeded five seconds".to_owned(),
+            });
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    let (stdout, stdout_truncated) = stdout_reader
+        .join()
+        .map_err(|_| ExecutionError::ReaderPanicked {
+            stream: "Rustup stdout",
+        })?
+        .map_err(|error| ExecutionError::Environment {
+            message: format!("reading Rustup stdout: {error}"),
+        })?;
+    let (stderr, stderr_truncated) = stderr_reader
+        .join()
+        .map_err(|_| ExecutionError::ReaderPanicked {
+            stream: "Rustup stderr",
+        })?
+        .map_err(|error| ExecutionError::Environment {
+            message: format!("reading Rustup stderr: {error}"),
+        })?;
+    if stdout_truncated || stderr_truncated {
+        return Err(ExecutionError::Environment {
+            message: "Rustup toolchain discovery output exceeded 8 KiB per stream".to_owned(),
+        });
+    }
+    if !status.success() {
+        return Err(ExecutionError::Environment {
+            message: format!(
+                "Rustup could not report the active toolchain: {}",
+                String::from_utf8_lossy(&stderr).trim()
+            ),
+        });
+    }
+    Ok((stdout, stderr))
+}
+
+fn parse_active_toolchain(output: &str) -> Result<OsString, ExecutionError> {
+    let output = output.trim();
+    if output.contains("(overridden by") {
+        return Err(ExecutionError::Environment {
+            message: "an ambient Rustup directory override is active".to_owned(),
+        });
+    }
+    let name = output.strip_suffix("(default)").unwrap_or(output).trim();
+    if name.is_empty() {
+        return Err(ExecutionError::Environment {
+            message: "Rustup returned an empty active toolchain name".to_owned(),
+        });
+    }
+    Ok(OsString::from(name))
+}
+
+fn add_parent(directories: &mut Vec<PathBuf>, executable: &Path, project_root: &Path) {
+    if let Some(parent) = executable.parent() {
+        add_path_directory(directories, parent, project_root);
+    }
+}
+
+fn add_path_directory(directories: &mut Vec<PathBuf>, directory: &Path, project_root: &Path) {
+    if !directory.is_absolute() || !directory.is_dir() || directory.starts_with(project_root) {
+        return;
+    }
+    let resolved = fs::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf());
+    if resolved.starts_with(project_root) {
+        return;
+    }
+    if !directories.contains(&resolved) {
+        directories.push(resolved);
+    }
+}
+
+fn resolve_adjacent_or_toolchain(
+    name: &str,
+    cargo: &Path,
+    toolchain_bin: &Path,
+    project_root: &Path,
+) -> Option<PathBuf> {
+    if let Some(parent) = cargo.parent() {
+        if let Ok(executable) = resolve_executable(name, parent.as_os_str(), project_root) {
+            return Some(executable);
+        }
+    }
+    resolve_executable(name, toolchain_bin.as_os_str(), project_root).ok()
+}
+
+fn resolve_executable(
+    name: &str,
+    path: &OsStr,
+    project_root: &Path,
+) -> Result<PathBuf, ExecutionError> {
+    for directory in env::split_paths(path) {
+        if !directory.is_absolute() {
+            continue;
+        }
+        #[cfg(windows)]
+        let candidates = [format!("{name}.exe"), name.to_owned()];
+        #[cfg(not(windows))]
+        let candidates = [name.to_owned()];
+
+        for candidate in candidates {
+            let path = directory.join(candidate);
+            if path.starts_with(project_root) {
+                continue;
+            }
+            if path.is_file() {
+                let resolved =
+                    fs::canonicalize(&path).map_err(|error| ExecutionError::Environment {
+                        message: format!("resolving {name} at {}: {error}", path.display()),
+                    })?;
+                if resolved.starts_with(project_root) {
+                    continue;
+                }
+                return Ok(path);
+            }
+        }
+    }
+
+    Err(ExecutionError::Environment {
+        message: format!("{name} was not found on the caller's PATH"),
+    })
+}
+
+struct SystemProcessRunner {
+    project_root: PathBuf,
+    environment: Mutex<Option<CargoEnvironment>>,
+}
+
+fn cargo_arguments(request: &ExecutionRequest) -> Vec<OsString> {
+    let mut arguments = request.arguments.clone();
+    let insertion = arguments
+        .iter()
+        .position(|argument| argument == OsStr::new("--"))
+        .unwrap_or(arguments.len());
+    arguments.splice(
+        insertion..insertion,
+        [
+            OsString::from("--manifest-path"),
+            request.manifest_path.as_os_str().to_os_string(),
+        ],
+    );
+    arguments
+}
 
 impl ProcessRunner for SystemProcessRunner {
     fn run(&self, request: &ExecutionRequest) -> Result<ExecutionOutput, ExecutionError> {
         if request.cancellation.is_cancelled() {
             return Err(ExecutionError::Cancelled);
         }
-        let program = request.program.as_str();
-        let mut command = Command::new(program);
+
+        let mut guard = self
+            .environment
+            .lock()
+            .map_err(|_| ExecutionError::Environment {
+                message: "Cargo environment lock was poisoned".to_owned(),
+            })?;
+        if guard.is_none() {
+            *guard = Some(CargoEnvironment::new(&self.project_root)?);
+        }
+        let environment = guard.as_mut().expect("environment initialized above");
+        let manifest_root = request
+            .manifest_path
+            .parent()
+            .unwrap_or(&request.manifest_path);
+        let target_directory = environment.target_dir_for(manifest_root)?;
+        let executable = match request.program {
+            ExternalProgram::Cargo => &environment.cargo,
+        };
+
+        let mut command = Command::new(executable);
         command
-            .args(&request.arguments)
-            .current_dir(&request.working_directory)
-            .stdin(Stdio::inherit())
+            .args(cargo_arguments(request))
+            .current_dir(&environment.home_path);
+        match request.environment {
+            EnvironmentPolicy::CargoAllowlist => {
+                command
+                    .env_clear()
+                    .envs(&environment.variables)
+                    .env("CARGO_TARGET_DIR", target_directory);
+            }
+        }
+        command
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-
-        let _environment_policy = request.environment;
+        if request.operation == ExternalOperation::CargoVerification {
+            command.env("CARGO_NET_OFFLINE", "true");
+        }
 
         #[cfg(unix)]
         {
@@ -236,7 +1000,7 @@ impl ProcessRunner for SystemProcessRunner {
         }
 
         let mut child = command.spawn().map_err(|error| ExecutionError::Spawn {
-            program,
+            program: "cargo",
             message: error.to_string(),
         })?;
         let stdout = match child.stdout.take() {
@@ -261,10 +1025,9 @@ impl ProcessRunner for SystemProcessRunner {
                 });
             }
         };
-        let stdout_limit = request.max_output_bytes;
-        let stderr_limit = request.max_output_bytes;
-        let stdout_reader = thread::spawn(move || read_bounded(stdout, stdout_limit));
-        let stderr_reader = thread::spawn(move || read_bounded(stderr, stderr_limit));
+        let output_limit = request.max_output_bytes;
+        let stdout_reader = thread::spawn(move || read_bounded(stdout, output_limit));
+        let stderr_reader = thread::spawn(move || read_bounded(stderr, output_limit));
         let started = Instant::now();
         let mut timed_out = false;
         let mut cancelled = false;
@@ -335,10 +1098,7 @@ impl ProcessRunner for SystemProcessRunner {
     }
 }
 
-fn read_bounded<R: Read>(
-    mut reader: R,
-    limit: usize,
-) -> std::io::Result<(Vec<u8>, bool)> {
+fn read_bounded<R: Read>(mut reader: R, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {
     let mut captured = Vec::new();
     let mut buffer = [0_u8; 8 * 1024];
     let mut truncated = false;
@@ -358,8 +1118,8 @@ fn read_bounded<R: Read>(
 fn terminate_process_tree(child: &mut std::process::Child) {
     #[cfg(unix)]
     {
-        // Cargo is placed in a new process group. This targets descendants that
-        // remain in that group; it is not a guarantee against detached children.
+        // This kills descendants that remain in the process group; detached
+        // descendants may escape. The operation is not a sandbox boundary.
         let process_group = -(child.id() as i32);
         // SAFETY: the negative PID targets the process group created for this child.
         unsafe {
@@ -370,8 +1130,8 @@ fn terminate_process_tree(child: &mut std::process::Child) {
 
     #[cfg(windows)]
     {
-        // This is best-effort tree termination, not a Job Object guarantee.
-        if let Some(system_root) = std::env::var_os("SystemRoot") {
+        // Best-effort process-tree termination; no Job Object is configured here.
+        if let Some(system_root) = env::var_os("SystemRoot") {
             let taskkill = PathBuf::from(system_root)
                 .join("System32")
                 .join("taskkill.exe");
@@ -392,24 +1152,30 @@ fn terminate_process_tree(child: &mut std::process::Child) {
 mod tests {
     use super::*;
     use crate::security::{
-        BackendCapabilities, ExecutionPermission, SecurityPolicy, SecurityProfile,
+        BackendCapabilities, ExecutionPermission, NetworkPolicy, SecurityPolicy, SecurityProfile,
     };
     use std::sync::{Arc, Mutex};
 
+    type CapturedRequest = (PathBuf, Vec<OsString>, Duration, usize);
+
     struct FakeRunner {
-        requests: Arc<Mutex<Vec<(PathBuf, Vec<OsString>, Duration, usize)>>>,
+        requests: Arc<Mutex<Vec<CapturedRequest>>>,
     }
 
     impl ProcessRunner for FakeRunner {
         fn run(&self, request: &ExecutionRequest) -> Result<ExecutionOutput, ExecutionError> {
             self.requests.lock().unwrap().push((
-                request.working_directory.clone(),
+                request.manifest_path.clone(),
                 request.arguments.clone(),
                 request.timeout,
                 request.max_output_bytes,
             ));
             Ok(ExecutionOutput {
-                status: ProcessStatus { success: true, code: Some(0), signal: None },
+                status: ProcessStatus {
+                    success: true,
+                    code: Some(0),
+                    signal: None,
+                },
                 stdout: b"fake output".to_vec(),
                 stderr: Vec::new(),
                 stdout_truncated: false,
@@ -418,32 +1184,12 @@ mod tests {
         }
     }
 
-
     #[test]
     fn cancelled_request_is_rejected_before_process_creation() {
         let token = CancellationToken::new();
         token.cancel();
         let decision = SecurityPolicy::for_profile(SecurityProfile::Local)
-            .with_network_policy(crate::security::NetworkPolicy::Allow)
-            .authorize(
-                ExternalOperation::CargoVerification,
-                ExecutionPermission::Granted,
-                &BackendCapabilities::none(),
-            )
-            .unwrap();
-        let request = ExecutionRequest::cargo(Path::new("."), &["check"], 1, 128)
-            .with_cancellation(token);
-        let result = ExecutionBroker::system().execute(&decision, request);
-        assert_eq!(result.unwrap_err(), ExecutionError::Cancelled);
-    }
-
-    #[test]
-    fn broker_passes_structured_request_to_injected_runner() {
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let runner = FakeRunner { requests: Arc::clone(&requests) };
-        let broker = ExecutionBroker::with_runner(runner);
-        let decision = SecurityPolicy::for_profile(SecurityProfile::Local)
-            .with_network_policy(crate::security::NetworkPolicy::Allow)
+            .with_network_policy(NetworkPolicy::Allow)
             .authorize(
                 ExternalOperation::CargoVerification,
                 ExecutionPermission::Granted,
@@ -451,11 +1197,48 @@ mod tests {
             )
             .unwrap();
         let request = ExecutionRequest::cargo(
-            Path::new("/workspace/project"),
+            ExternalOperation::CargoVerification,
+            Path::new("."),
+            &["check"],
+            1,
+            128,
+        )
+        .unwrap()
+        .with_cancellation(token);
+        let result = ExecutionBroker::system(Path::new(".")).execute(&decision, request);
+        assert_eq!(result.unwrap_err(), ExecutionError::Cancelled);
+    }
+
+    #[test]
+    fn broker_passes_structured_request_to_injected_runner() {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let runner = FakeRunner {
+            requests: Arc::clone(&requests),
+        };
+        let broker = ExecutionBroker::with_runner(runner);
+        let decision = SecurityPolicy::for_profile(SecurityProfile::Local)
+            .with_network_policy(NetworkPolicy::Allow)
+            .authorize(
+                ExternalOperation::CargoVerification,
+                ExecutionPermission::Granted,
+                &BackendCapabilities::none(),
+            )
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("Cargo.toml"),
+            "[package]\nname = \"broker-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        let manifest_path = fs::canonicalize(directory.path().join("Cargo.toml")).unwrap();
+        let request = ExecutionRequest::cargo(
+            ExternalOperation::CargoVerification,
+            directory.path(),
             &["check", "--locked"],
             17,
             4096,
-        );
+        )
+        .unwrap();
 
         let output = broker.execute(&decision, request).unwrap();
         assert!(output.status.success());
@@ -463,9 +1246,165 @@ mod tests {
 
         let captured = requests.lock().unwrap();
         assert_eq!(captured.len(), 1);
-        assert_eq!(captured[0].0, PathBuf::from("/workspace/project"));
-        assert_eq!(captured[0].1, vec![OsString::from("check"), OsString::from("--locked")]);
+        assert_eq!(captured[0].0, manifest_path);
+        assert_eq!(
+            captured[0].1,
+            vec![OsString::from("check"), OsString::from("--locked")]
+        );
         assert_eq!(captured[0].2, Duration::from_secs(17));
         assert_eq!(captured[0].3, 4096);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn executable_resolution_preserves_rustup_shim_name() {
+        use std::os::unix::fs::symlink;
+
+        let project = tempfile::tempdir().unwrap();
+        let tools = tempfile::tempdir().unwrap();
+        let rustup = tools.path().join("rustup");
+        let cargo_shim = tools.path().join("cargo");
+        fs::write(&rustup, "rustup shim").unwrap();
+        symlink(&rustup, &cargo_shim).unwrap();
+
+        let project_root = fs::canonicalize(project.path()).unwrap();
+        assert_eq!(
+            resolve_executable("cargo", tools.path().as_os_str(), &project_root).unwrap(),
+            cargo_shim
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn executable_resolution_rejects_symlinks_into_the_project() {
+        use std::os::unix::fs::symlink;
+
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let project_executable = project.path().join("cargo");
+        fs::write(&project_executable, "untrusted").unwrap();
+        symlink(&project_executable, outside.path().join("cargo")).unwrap();
+
+        let project_root = fs::canonicalize(project.path()).unwrap();
+        assert!(resolve_executable("cargo", outside.path().as_os_str(), &project_root).is_err());
+    }
+
+    #[test]
+    fn executable_resolution_rejects_relative_paths_and_project_binaries() {
+        let project = tempfile::tempdir().unwrap();
+        let executable = project.path().join("cargo");
+        fs::write(&executable, "untrusted").unwrap();
+
+        assert!(resolve_executable("cargo", OsStr::new("."), project.path()).is_err());
+        assert!(resolve_executable("cargo", project.path().as_os_str(), project.path()).is_err());
+    }
+
+    #[test]
+    fn cargo_arguments_place_manifest_before_rustfmt_separator() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("Cargo.toml"),
+            "[package]\nname = \"args-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        let request = ExecutionRequest::cargo(
+            ExternalOperation::CargoVerification,
+            directory.path(),
+            &["fmt", "--all", "--", "--check"],
+            5,
+            1024,
+        )
+        .unwrap();
+        let arguments = cargo_arguments(&request);
+        let separator = arguments
+            .iter()
+            .position(|argument| argument == OsStr::new("--"))
+            .unwrap();
+        let manifest = arguments
+            .iter()
+            .position(|argument| argument == OsStr::new("--manifest-path"))
+            .unwrap();
+        assert!(manifest < separator);
+        assert_eq!(
+            PathBuf::from(arguments[manifest + 1].clone()),
+            fs::canonicalize(directory.path().join("Cargo.toml")).unwrap()
+        );
+    }
+
+    #[test]
+    fn cargo_environment_does_not_forward_host_credentials_or_wrappers() {
+        let mut environment = CargoEnvironment::new(Path::new(".")).unwrap();
+        for forbidden in [
+            "CARGO_REGISTRY_TOKEN",
+            "CARGO_REGISTRIES_CRATES_IO_TOKEN",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "RUSTFLAGS",
+            "CARGO_ENCODED_RUSTFLAGS",
+        ] {
+            assert!(!environment.variables.contains_key(OsStr::new(forbidden)));
+        }
+        assert!(environment.variables.contains_key(OsStr::new("CARGO_HOME")));
+        let first_target = environment.target_dir_for(Path::new(".")).unwrap();
+        let second_root = tempfile::tempdir().unwrap();
+        let second_target = environment.target_dir_for(second_root.path()).unwrap();
+        assert_ne!(first_target, second_target);
+    }
+
+    #[test]
+    fn rustup_override_ancestor_causes_refusal() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("rust-toolchain.toml"),
+            "channel = \"stable\"\\n",
+        )
+        .unwrap();
+        let working = directory.path().join("working");
+        fs::create_dir(&working).unwrap();
+
+        assert!(ensure_no_rustup_override_ancestors(&working).is_err());
+    }
+
+    #[test]
+    fn cargo_config_in_a_temp_directory_ancestor_causes_refusal() {
+        let directory = tempfile::tempdir().unwrap();
+        let cargo_config = directory.path().join(".cargo");
+        fs::create_dir(&cargo_config).unwrap();
+        fs::write(cargo_config.join("config.toml"), "[build]\\n").unwrap();
+        let working = directory.path().join("working");
+        fs::create_dir(&working).unwrap();
+
+        assert!(matches!(
+            ensure_no_cargo_config_ancestors(&working),
+            Err(ExecutionError::Environment { .. })
+        ));
+    }
+
+    #[test]
+    fn active_toolchain_parser_uses_rustup_cli_output() {
+        assert_eq!(
+            parse_active_toolchain("stable-x86_64-unknown-linux-gnu (default)\n").unwrap(),
+            OsString::from("stable-x86_64-unknown-linux-gnu")
+        );
+        assert!(parse_active_toolchain("").is_err());
+        assert!(parse_active_toolchain("stable (overridden by '/tmp')").is_err());
+    }
+
+    #[test]
+    fn executable_resolution_uses_only_the_supplied_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let executable = directory.path().join("cargo");
+        fs::write(&executable, "fake").unwrap();
+
+        let project = tempfile::tempdir().unwrap();
+        let resolved =
+            resolve_executable("cargo", directory.path().as_os_str(), project.path()).unwrap();
+        assert_eq!(
+            fs::canonicalize(resolved).unwrap(),
+            fs::canonicalize(executable).unwrap()
+        );
     }
 }
