@@ -122,6 +122,7 @@ impl BackendCapabilities {
     }
 
     /// Construct a capability report from backend evidence. Authorization only
+    #[cfg(test)]
     /// accepts `Verified`; weaker states remain visible for diagnostics.
     pub(crate) const fn new(
         network: CapabilityState,
