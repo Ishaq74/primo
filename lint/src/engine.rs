@@ -13,9 +13,9 @@ use crate::{
     security::{BackendCapabilities, ExecutionPermission, ExternalOperation, SecurityPolicy},
     workspace::Workspace,
 };
-use serde::Deserialize;
 #[cfg(unix)]
 use crate::workspace::FileIdentity;
+use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -468,10 +468,7 @@ fn is_markdown(path: &Path) -> bool {
         })
 }
 
-fn apply_safe_fixes(
-    diagnostics: &[Diagnostic],
-    workspace: &Workspace,
-) -> Result<usize, LintError> {
+fn apply_safe_fixes(diagnostics: &[Diagnostic], workspace: &Workspace) -> Result<usize, LintError> {
     let mut edits_by_path: BTreeMap<PathBuf, (String, Vec<TextEdit>)> = BTreeMap::new();
     for diagnostic in diagnostics {
         if let Some(fix) = &diagnostic.fix {
@@ -713,9 +710,7 @@ fn format_rollback_failures(failures: &[String]) -> String {
 }
 
 #[cfg(not(unix))]
-fn commit_staged_fixes(
-    staged: Vec<(PathBuf, String, String, usize)>,
-) -> Result<usize, LintError> {
+fn commit_staged_fixes(staged: Vec<(PathBuf, String, String, usize)>) -> Result<usize, LintError> {
     let count = staged.iter().map(|(_, _, _, edits)| *edits).sum();
     let mut prepared = Vec::with_capacity(staged.len());
 
@@ -917,7 +912,6 @@ mod fix_transaction_tests {
         assert!(!backup_directory.exists());
     }
 }
-
 
 #[cfg(all(test, unix))]
 mod fix_transaction_tests {
