@@ -35,4 +35,4 @@ Cargo-based project checks initiated by Primo are disabled unless `--trust-cargo
 
 ## Current analysis boundary
 
-Rust's native analyzer is syntax/AST based. Type-aware compiler and Clippy diagnostics are available only when Cargo execution is explicitly trusted. Markdown rules are a documented subset, not a claim of full markdownlint parity. Third-party parser panics are contained and reported as incomplete analysis.
+Rust's native analyzer is syntax/AST based. Type-aware compiler and Clippy diagnostics are available only when Cargo execution is explicitly trusted. Markdown rules are a documented subset, not a claim of full markdownlint parity. The parser dependency is pinned to pulldown-cmark 0.13.6, which includes an upstream fix for a parser-iterator panic; a panic boundary remains as a secondary safeguard in unwind-enabled builds.

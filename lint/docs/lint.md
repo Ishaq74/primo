@@ -170,7 +170,7 @@ The direct dependencies are intentionally limited to libraries that provide a ca
 | Crate | Scope | Why it is present | Declared license |
 |---|---|---|---|
 | `clap` | Runtime | Typed CLI parsing, help, and argument validation. | MIT OR Apache-2.0 |
-| `pulldown-cmark` | Runtime | CommonMark event parser with source byte ranges; avoids fragile Markdown-only regular expressions. | MIT |
+| `pulldown-cmark 0.13.6` | Runtime | CommonMark event parser with source byte ranges; avoids fragile Markdown-only regular expressions. | MIT |
 | `serde`, `serde_json` | Runtime | Stable typed configuration/report serialization and machine-readable Cargo diagnostic decoding. | MIT OR Apache-2.0 |
 | `syn` | Runtime | Rust syntax tree and visitor API for native syntax-level analysis without compiling or executing project code. | MIT OR Apache-2.0 |
 | `proc-macro2` | Runtime | Source span locations used to report native Rust line and column positions. | MIT OR Apache-2.0 |

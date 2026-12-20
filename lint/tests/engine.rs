@@ -622,7 +622,7 @@ fn markdown_control_characters_do_not_panic_the_parser_or_shift_offsets() {
 }
 
 #[test]
-fn markdown_parser_panics_are_contained_and_reported_as_partial() {
+fn markdown_parser_handles_the_first_fuzz_regression_without_panicking() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("parser-panic.md");
     let bytes = [
@@ -644,9 +644,33 @@ fn markdown_parser_panics_are_contained_and_reported_as_partial() {
         .iter()
         .find(|analyzer| analyzer.analyzer == "markdown")
         .unwrap();
-    assert_eq!(markdown.status, AnalyzerStatus::Partial);
+    assert_eq!(markdown.status, AnalyzerStatus::Completed);
     assert!(markdown
         .message
         .as_deref()
-        .is_some_and(|message| message.contains("parser panicked")));
+        .is_none_or(|message| !message.contains("parser panicked")));
+}
+
+
+#[test]
+fn markdown_parser_handles_the_tight_paragraph_fuzz_regression() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("tight-paragraph-regression.md");
+    let bytes = [
+        0x13, 0x2e, 0x2a, 0x0a, 0x01, 0x05, 0x5b, 0x5e, 0x27, 0x5d, 0x3a, 0x2a, 0x0a, 0x21,
+        0x0a, 0x3a, 0xe0,
+    ];
+    let source = String::from_utf8_lossy(&bytes);
+    fs::write(&path, source.as_bytes()).unwrap();
+
+    let mut request = LintRequest::new(&path);
+    request.selection = Selection::Markdown;
+    let report = LintEngine::new().run(request).unwrap();
+
+    let markdown = report
+        .analyzers
+        .iter()
+        .find(|analyzer| analyzer.analyzer == "markdown")
+        .unwrap();
+    assert_eq!(markdown.status, AnalyzerStatus::Completed);
 }
