@@ -565,10 +565,7 @@ impl Workspace {
             ffi::CString,
             os::{
                 fd::{AsRawFd, FromRawFd, OwnedFd},
-                unix::{
-                    ffi::OsStrExt,
-                    fs::MetadataExt,
-                },
+                unix::{ffi::OsStrExt, fs::MetadataExt},
             },
         };
 
