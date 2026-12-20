@@ -638,6 +638,18 @@ impl Workspace {
         let mut temporary = File::from(owned);
 
         let stage_result = (|| {
+            // SAFETY: temporary is a live file descriptor and the original
+            // file's uid/gid were read from its open descriptor.
+            let chown_result = unsafe {
+                libc::fchown(
+                    temporary.as_raw_fd(),
+                    original_metadata.uid(),
+                    original_metadata.gid(),
+                )
+            };
+            if chown_result < 0 {
+                return Err(io::Error::last_os_error());
+            }
             // SAFETY: temporary is a live file descriptor and mode is masked
             // to permission/special bits from the original regular file.
             let chmod_result = unsafe {
