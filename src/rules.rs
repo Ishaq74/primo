@@ -29,6 +29,14 @@ const RULES: &[RuleInfo] = &[
         guidance: "Write # Heading, not #Heading.",
     },
     RuleInfo {
+        id: "MD019",
+        analyzer: "markdown",
+        kind: FindingKind::Convention,
+        default_severity: Severity::Warning,
+        summary: "ATX heading markers must be followed by exactly one space.",
+        guidance: "Use one space after the heading marker.",
+    },
+    RuleInfo {
         id: "MD022",
         analyzer: "markdown",
         kind: FindingKind::Convention,

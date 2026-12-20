@@ -219,6 +219,7 @@ pub fn analyze(path: &Path, source: &str, scan_root: &Path) -> MarkdownAnalysis 
             .take_while(|character| *character == '#')
             .count();
         if (1..=6).contains(&hash_count) {
+            let heading_offset = offset + line.len() - trimmed.len();
             let after_hashes = trimmed.chars().nth(hash_count);
             if after_hashes.is_some_and(|character| !character.is_whitespace() && character != '#')
             {
@@ -227,7 +228,7 @@ pub fn analyze(path: &Path, source: &str, scan_root: &Path) -> MarkdownAnalysis 
                         path,
                         source,
                         DiagnosticSpec {
-                            offset: offset + line.len() - trimmed.len(),
+                            offset: heading_offset,
                             rule_id: "MD018",
                             kind: FindingKind::Convention,
                             severity: Severity::Warning,
@@ -239,8 +240,8 @@ pub fn analyze(path: &Path, source: &str, scan_root: &Path) -> MarkdownAnalysis 
                                 path: path.to_path_buf(),
                                 source_fingerprint: fingerprint.clone(),
                                 edits: vec![TextEdit {
-                                    start: offset + line.len() - trimmed.len() + hash_count,
-                                    end: offset + line.len() - trimmed.len() + hash_count,
+                                    start: heading_offset + hash_count,
+                                    end: heading_offset + hash_count,
                                     expected: String::new(),
                                     replacement: " ".to_owned(),
                                 }],
@@ -248,6 +249,43 @@ pub fn analyze(path: &Path, source: &str, scan_root: &Path) -> MarkdownAnalysis 
                         },
                     )
                 });
+            } else {
+                let spaces_after_hashes = trimmed
+                    .chars()
+                    .skip(hash_count)
+                    .take_while(|character| *character == ' ')
+                    .count();
+                if spaces_after_hashes > 1 {
+                    push_limited_diagnostic(&mut diagnostics, &mut incomplete, || {
+                        let redundant_spaces = spaces_after_hashes - 1;
+                        make_diagnostic(
+                            path,
+                            source,
+                            DiagnosticSpec {
+                                offset: heading_offset,
+                                rule_id: "MD019",
+                                kind: FindingKind::Convention,
+                                severity: Severity::Warning,
+                                message: "multiple spaces after ATX heading marker".to_owned(),
+                                help: Some(
+                                    "Use exactly one space after the heading marker.".to_owned(),
+                                ),
+                                fix: Some(Fix {
+                                    title: "Collapse spaces after ATX heading marker".to_owned(),
+                                    safety: FixSafety::SafeAutomatic,
+                                    path: path.to_path_buf(),
+                                    source_fingerprint: fingerprint.clone(),
+                                    edits: vec![TextEdit {
+                                        start: heading_offset + hash_count + 1,
+                                        end: heading_offset + hash_count + spaces_after_hashes,
+                                        expected: " ".repeat(redundant_spaces),
+                                        replacement: String::new(),
+                                    }],
+                                }),
+                            },
+                        )
+                    });
+                }
             }
         }
 

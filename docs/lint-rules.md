@@ -5,7 +5,7 @@ Native Markdown rules and the additional Clippy policies enabled by Primo are li
 | Rule | Analyzer | Kind | Default severity | Behavior |
 |---|---|---|---:|---|
 | MD001 | Markdown | Convention | Warning | Heading levels must not skip levels. |
-| MD018 | Markdown | Convention | Warning | ATX heading markers must be followed by a space; safe automatic insertion is available. |
+| MD018 | Markdown | Convention | Warning | ATX heading markers must be followed by a space; safe automatic insertion is available. |\n| MD019 | Markdown | Convention | Warning | ATX heading markers must be followed by exactly one space; redundant spaces can be removed automatically. |
 | MD022 | Markdown | Convention | Warning | Headings should have blank lines around them; safe automatic spacing edits are available. |
 | MD031 | Markdown | Convention | Warning | Fenced code blocks should have blank lines around them; safe automatic spacing edits are available. |
 | MD032 | Markdown | Convention | Warning | Lists should have blank lines around them; safe automatic spacing edits are available. |

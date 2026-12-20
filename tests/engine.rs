@@ -562,3 +562,33 @@ fn markdown_analyzer_diagnostic_accumulation_is_bounded() {
         .unwrap()
         .contains("diagnostic limit"));
 }
+
+
+#[test]
+fn markdown_multiple_spaces_after_atx_marker_are_reported_and_fixed() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("heading-spacing.md");
+    fs::write(
+        &path,
+        "#  Double space\n\n```md\n#  inside fence\n```\n",
+    )
+    .unwrap();
+
+    let report = LintEngine::new().run(LintRequest::new(&path)).unwrap();
+    let findings = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.rule_id == "MD019")
+        .collect::<Vec<_>>();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].line, Some(1));
+
+    let mut request = LintRequest::new(&path);
+    request.apply_fixes = true;
+    let fixed = LintEngine::new().run(request).unwrap();
+    assert_eq!(fixed.fixes_applied, 1);
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "# Double space\n\n```md\n#  inside fence\n```\n"
+    );
+}
