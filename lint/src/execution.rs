@@ -233,7 +233,7 @@ impl ExecutionBroker {
         decision: &ExecutionDecision,
         request: ExecutionRequest,
     ) -> Result<ExecutionOutput, ExecutionError> {
-        if decision.operation() != request.operation {
+        if decision.operation() != request.operation || !decision.has_required_guarantees() {
             return Err(ExecutionError::InvalidDecision);
         }
         self.runner.run(&request)
