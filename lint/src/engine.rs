@@ -1182,7 +1182,7 @@ mod fix_transaction_tests {
             ],
             &workspace,
             |path| {
-                if path == first {
+                if path == first.as_path() {
                     fs::write(path, "concurrent edit").unwrap();
                 }
             },
