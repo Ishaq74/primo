@@ -56,7 +56,6 @@ The optional configuration file is discovered at `.primo/lint.toml` in the targe
 
 ```toml
 exclude = ["generated", "fixtures/large"]
-cargo_timeout_seconds = 120
 
 [markdown]
 enabled = true
@@ -74,6 +73,22 @@ MD045 = "error"
 
 Explicit CLI exclusions are added to configured exclusions. Built-in directory exclusions include VCS metadata and generated/build directories such as `.git`, `target`, `node_modules`, `vendor`, `dist`, and `build`.
 
+### Configuration trust boundary
+
+Repository configuration is intentionally limited to lint behavior:
+
+| Setting | Classification | May the repository configure it? |
+|---|---|---|
+| `exclude` | Functional | Yes |
+| `markdown.enabled`, `rust.enabled` | Functional | Yes |
+| `rules.disable`, `rules.severity` | Functional | Yes |
+| `custom_rules` | Functional, declarative literals only | Yes |
+| `cargo_timeout_seconds` | Security/operational limit | No |
+| Security profile, execution permission, network policy | Security policy | No |
+| Filesystem scope, resource ceilings, sandbox capabilities | Security policy | No |
+
+Unknown security-related keys are rejected by the strict configuration decoder (`deny_unknown_fields`); they are never silently accepted. The CLI and the trusted library caller are the only sources for execution permission and profile selection. A repository may request ordinary lint behavior, but it cannot authorize a process, change the profile, enable network access, or raise a security ceiling.
+
 ### Configuration precedence
 
 Configuration is loaded as one source, not merged from several files:
@@ -82,7 +97,7 @@ Configuration is loaded as one source, not merged from several files:
 2. Without `--config`, Primo searches from the target directory (or the target file's parent) upward and uses the first `.primo/lint.toml` it finds.
 3. If no file is found, built-in defaults apply.
 4. Repeated `--exclude` CLI arguments are added to the exclusions from the selected file; they do not replace them.
-5. `--cargo-timeout-seconds` overrides `cargo_timeout_seconds` from the selected file. If neither is present, the default is 120 seconds.
+5. `--cargo-timeout-seconds` is a trusted CLI override; without it the deadline is 120 seconds. The selected `SecurityPolicy` supplies a hard ceiling, and the effective deadline cannot exceed it. Repository configuration cannot set this value.
 6. Rule enablement and severity are controlled by the selected file's `[rules]` table. Severity overrides are applied to diagnostics after analyzers run; disabled rules are removed from the report. `--deny warnings` changes the exit decision, not a rule's configured severity.
 
 

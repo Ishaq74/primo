@@ -66,8 +66,6 @@ struct FileConfig {
     markdown: AnalyzerConfig,
     rust: AnalyzerConfig,
     rules: RuleConfig,
-    #[serde(default = "default_cargo_timeout")]
-    cargo_timeout_seconds: u64,
     #[serde(default)]
     custom_rules: Vec<CustomRule>,
 }
@@ -79,7 +77,6 @@ impl Default for FileConfig {
             markdown: AnalyzerConfig::default(),
             rust: AnalyzerConfig::default(),
             rules: RuleConfig::default(),
-            cargo_timeout_seconds: default_cargo_timeout(),
             custom_rules: Vec::new(),
         }
     }
@@ -133,7 +130,7 @@ impl LintEngine {
         let policy_timeout_ceiling = request.security_policy.resource_limits().wall_time_seconds;
         let cargo_timeout_seconds = request
             .cargo_timeout_seconds
-            .unwrap_or(config.cargo_timeout_seconds)
+            .unwrap_or(120)
             .min(policy_timeout_ceiling);
         if !(1..=600).contains(&cargo_timeout_seconds) {
             return Err(LintError::InvalidOptions(
@@ -316,9 +313,6 @@ impl LintEngine {
     }
 }
 
-fn default_cargo_timeout() -> u64 {
-    120
-}
 
 fn load_config(request: &LintRequest) -> Result<FileConfig, LintError> {
     let automatic = if request.config.is_none() {

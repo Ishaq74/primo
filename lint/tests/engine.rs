@@ -736,3 +736,29 @@ fn safe_fixes_are_committed_for_multiple_markdown_files() {
     assert_eq!(fs::read_to_string(first).unwrap(), "# First\n");
     assert_eq!(fs::read_to_string(second).unwrap(), "# Second\n");
 }
+
+#[test]
+fn repository_configuration_cannot_set_execution_policy_or_raise_time_limits() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("README.md");
+    let config = directory.path().join("lint.toml");
+    fs::write(&source, "# Title\n").unwrap();
+
+    for hostile_config in [
+        "cargo_timeout_seconds = 600\n",
+        "security_profile = \"strict\"\n",
+        "allow_external_execution = true\n",
+        "allow_network = true\n",
+        "[resource_limits]\nwall_time_seconds = 600\n",
+    ] {
+        fs::write(&config, hostile_config).unwrap();
+        let mut request = LintRequest::new(&source);
+        request.config = Some(config.clone());
+        let error = LintEngine::new().run(request).unwrap_err();
+        assert!(
+            matches!(error, primo_lint::LintError::InvalidConfiguration { .. }),
+            "configuration was not rejected: {hostile_config}"
+        );
+    }
+}
+
