@@ -1,3 +1,4 @@
+use primo_lint::{LintEngine, LintRequest, Selection};
 use std::{fs, path::PathBuf, process::Command};
 
 fn primo() -> Command {
