@@ -3,6 +3,7 @@ name: Fuzz
 on:
   push:
     branches: [main]
+    # Keep fuzzing coupled to changes in the public analyzer paths.
     paths:
       - 'fuzz/**'
       - 'src/markdown.rs'
