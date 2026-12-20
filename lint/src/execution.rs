@@ -1365,8 +1365,13 @@ edition = "2021"
         )
         .unwrap();
         let request = ExecutionRequest::cargo(
-            ExternalOperation::CargoVerification, directory.path(), &["check"], 5, 1024,
-        ).unwrap();
+            ExternalOperation::CargoVerification,
+            directory.path(),
+            &["check"],
+            5,
+            1024,
+        )
+        .unwrap();
 
         assert_eq!(
             broker.execute(&decision, request).unwrap_err(),
