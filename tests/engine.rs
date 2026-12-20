@@ -568,11 +568,7 @@ fn markdown_analyzer_diagnostic_accumulation_is_bounded() {
 fn markdown_multiple_spaces_after_atx_marker_are_reported_and_fixed() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("heading-spacing.md");
-    fs::write(
-        &path,
-        "#  Double space\n\n```md\n#  inside fence\n```\n",
-    )
-    .unwrap();
+    fs::write(&path, "#  Double space\n\n```md\n#  inside fence\n```\n").unwrap();
 
     let report = LintEngine::new().run(LintRequest::new(&path)).unwrap();
     let findings = report
