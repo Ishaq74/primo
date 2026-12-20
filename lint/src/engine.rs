@@ -866,6 +866,17 @@ fn format_rollback_failures(failures: &[String]) -> String {
 
 #[cfg(not(unix))]
 fn commit_staged_fixes(staged: Vec<(PathBuf, String, String, usize)>) -> Result<usize, LintError> {
+    commit_staged_fixes_with_hook(staged, |_| {})
+}
+
+#[cfg(not(unix))]
+fn commit_staged_fixes_with_hook<F>(
+    staged: Vec<(PathBuf, String, String, usize)>,
+    mut after_backup: F,
+) -> Result<usize, LintError>
+where
+    F: FnMut(&Path),
+{
     let count = staged.iter().map(|(_, _, _, edits)| *edits).sum();
     let mut prepared = Vec::with_capacity(staged.len());
 
@@ -977,6 +988,7 @@ fn commit_staged_fixes(staged: Vec<(PathBuf, String, String, usize)>) -> Result<
             )));
         }
         prepared[index].original_backed_up = true;
+        after_backup(&path);
 
         if let Err(error) = fs::rename(&temporary_path, &path) {
             let restore_current = fs::rename(&backup_path, &path);
@@ -987,7 +999,13 @@ fn commit_staged_fixes(staged: Vec<(PathBuf, String, String, usize)>) -> Result<
             cleanup_prepared_fixes(&prepared);
             let current_restore_message = restore_current
                 .err()
-                .map(|restore| format!("; cannot restore {}: {restore}", path.display()))
+                .map(|restore| {
+                    format!(
+                        "; cannot restore {}: {restore}; original remains at {}",
+                        path.display(),
+                        backup_path.display()
+                    )
+                })
                 .unwrap_or_default();
             return Err(LintError::FixApplication(format!(
                 "cannot install replacement for {}: {error}{current_restore_message}{}",
@@ -1138,6 +1156,42 @@ mod fix_transaction_tests {
         assert_eq!(fs::read_to_string(path).unwrap(), "original");
         cleanup_prepared_fixes(&prepared);
         assert!(!backup_directory.exists());
+    }
+
+    #[test]
+    fn failed_replacement_reports_and_preserves_backup_when_restore_is_blocked() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("README.md");
+        fs::write(&path, "original").unwrap();
+
+        let error = commit_staged_fixes_with_hook(
+            vec![(
+                path.clone(),
+                "original".to_owned(),
+                "updated".to_owned(),
+                1,
+            )],
+            |backed_up_path| {
+                // Simulate another process creating a new file after the original
+                // has been moved aside but before the replacement is installed.
+                fs::write(backed_up_path, "concurrent edit").unwrap();
+            },
+        )
+        .unwrap_err();
+
+        let LintError::FixApplication(message) = error else {
+            panic!("expected a fix application error");
+        };
+        let backup_path = message
+            .split("original remains at ")
+            .nth(1)
+            .expect("the retained original path must be reported");
+        assert!(message.contains("cannot restore"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "concurrent edit");
+        assert_eq!(fs::read_to_string(backup_path).unwrap(), "original");
+
+        let backup_directory = Path::new(backup_path).parent().unwrap();
+        fs::remove_dir_all(backup_directory).unwrap();
     }
 }
 
