@@ -63,14 +63,14 @@ impl Default for ResourceLimits {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IsolationRequirements {
-    network: bool,
-    filesystem: bool,
-    process_tree: bool,
-    resources: bool,
-    environment_control: bool,
-    privilege_reduction: bool,
-    syscall_filter: bool,
-    verified_backend: bool,
+    pub network: bool,
+    pub filesystem: bool,
+    pub process_tree: bool,
+    pub resources: bool,
+    pub environment_control: bool,
+    pub privilege_reduction: bool,
+    pub syscall_filter: bool,
+    pub verified_backend: bool,
 }
 
 impl IsolationRequirements {
