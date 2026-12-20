@@ -1152,9 +1152,7 @@ fn terminate_process_tree(child: &mut std::process::Child) {
 mod tests {
     use super::*;
     use crate::sandbox::SandboxAssessment;
-    use crate::security::{
-        ExecutionPermission, NetworkPolicy, SecurityPolicy, SecurityProfile,
-    };
+    use crate::security::{ExecutionPermission, NetworkPolicy, SecurityPolicy, SecurityProfile};
     use std::sync::{Arc, Mutex};
 
     fn local_assessment() -> SandboxAssessment {
