@@ -415,9 +415,9 @@ pub fn analyze(path: &Path, source: &str, scan_root: &Path) -> MarkdownAnalysis 
 }
 
 fn parser_safe_source(source: &str) -> Cow<'_, str> {
-    let has_unsupported_controls = source.bytes().any(|byte| {
-        matches!(byte, 0x00..=0x08 | 0x0B..=0x0C | 0x0E..=0x1F | 0x7F)
-    });
+    let has_unsupported_controls = source
+        .bytes()
+        .any(|byte| matches!(byte, 0x00..=0x08 | 0x0B..=0x0C | 0x0E..=0x1F | 0x7F));
     if !has_unsupported_controls {
         return Cow::Borrowed(source);
     }
