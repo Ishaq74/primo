@@ -503,6 +503,7 @@ mod tests {
         assert!(!decision.guarantees().network_isolated());
         assert!(!decision.guarantees().filesystem_isolated());
         assert!(decision.guarantees().environment_controlled());
+        assert!(decision.has_required_guarantees());
     }
 
     #[test]
@@ -596,7 +597,33 @@ mod tests {
     }
 
     #[test]
-    fn available_or_activated_capabilities_are_not_sufficient() {
+    fn available_capabilities_are_not_treated_as_activated_or_verified() {
+        let policy = SecurityPolicy::for_profile(SecurityProfile::Restricted);
+        let available = all_caps();
+        let activated = CapabilitySet::broker_only();
+        let verified = CapabilitySet::broker_only();
+        let assessment =
+            SandboxAssessment::for_test(policy.requirements(), available, activated, verified);
+
+        assert_eq!(
+            policy.authorize(
+                ExternalOperation::CargoVerification,
+                allow(),
+                &assessment
+            ),
+            Err(PolicyError::MissingCapabilities(vec![
+                Capability::NetworkIsolation,
+                Capability::FilesystemIsolation,
+                Capability::ProcessTreeIsolation,
+                Capability::ResourceLimits,
+                Capability::PrivilegeReduction,
+                Capability::VerifiedBackend,
+            ]))
+        );
+    }
+
+    #[test]
+    fn activated_capabilities_are_not_treated_as_verified() {
         let policy = SecurityPolicy::for_profile(SecurityProfile::Restricted);
         let available = all_caps();
         let activated = all_caps();
