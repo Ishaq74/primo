@@ -822,7 +822,10 @@ fn validate_local_link(
         let candidate_exists = match workspace.exists(&candidate) {
             Ok(exists) => exists,
             Err(error) => {
-                incomplete.push(format!("could not inspect local link target {}: {error}", candidate.display()));
+                incomplete.push(format!(
+                    "could not inspect local link target {}: {error}",
+                    candidate.display()
+                ));
                 false
             }
         };
@@ -830,7 +833,10 @@ fn validate_local_link(
             let candidate_is_dir = match workspace.is_dir(&candidate) {
                 Ok(is_dir) => is_dir,
                 Err(error) => {
-                    incomplete.push(format!("could not inspect local link target {}: {error}", candidate.display()));
+                    incomplete.push(format!(
+                        "could not inspect local link target {}: {error}",
+                        candidate.display()
+                    ));
                     false
                 }
             };
@@ -844,7 +850,10 @@ fn validate_local_link(
             let markdown_candidate_exists = match workspace.exists(&markdown_candidate) {
                 Ok(exists) => exists,
                 Err(error) => {
-                    incomplete.push(format!("could not inspect local link target {}: {error}", markdown_candidate.display()));
+                    incomplete.push(format!(
+                        "could not inspect local link target {}: {error}",
+                        markdown_candidate.display()
+                    ));
                     false
                 }
             };
@@ -867,7 +876,10 @@ fn validate_local_link(
         Ok(true) => {}
         Ok(false) => return Some(format!("local link target does not exist: {raw_path}")),
         Err(error) => {
-            incomplete.push(format!("could not inspect local link target {}: {error}", target.display()));
+            incomplete.push(format!(
+                "could not inspect local link target {}: {error}",
+                target.display()
+            ));
             return Some(format!("local link target could not be inspected: {raw_path}"));
         }
     }
