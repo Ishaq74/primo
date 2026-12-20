@@ -63,7 +63,7 @@ impl LintRequest {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct FileConfig {
     exclude: Vec<PathBuf>,
@@ -72,18 +72,6 @@ struct FileConfig {
     rules: RuleConfig,
     #[serde(default)]
     custom_rules: Vec<CustomRule>,
-}
-
-impl Default for FileConfig {
-    fn default() -> Self {
-        Self {
-            exclude: Vec::new(),
-            markdown: AnalyzerConfig::default(),
-            rust: AnalyzerConfig::default(),
-            rules: RuleConfig::default(),
-            custom_rules: Vec::new(),
-        }
-    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -254,17 +242,23 @@ impl LintEngine {
 
         if request.selection != Selection::Markdown {
             if config.rust.enabled {
+                let dependency_decision = request.security_policy.authorize(
+                    ExternalOperation::DependencyAcquisition,
+                    request.execution_permission,
+                    &BackendCapabilities::none(),
+                );
                 let execution_decision = request.security_policy.authorize(
                     ExternalOperation::CargoVerification,
                     request.execution_permission,
                     &BackendCapabilities::none(),
                 );
-                let broker = ExecutionBroker::system();
+                let broker = ExecutionBroker::system(&request.target);
                 analyzers.push(rust::analyze(
                     &rust_files,
                     &request.target,
                     &broker,
                     request.cancellation.clone(),
+                    dependency_decision,
                     execution_decision,
                     cargo_timeout_seconds,
                 ));
@@ -319,7 +313,6 @@ impl LintEngine {
         Ok(report)
     }
 }
-
 
 fn load_config(request: &LintRequest) -> Result<FileConfig, LintError> {
     let automatic = if request.config.is_none() {
