@@ -921,10 +921,7 @@ fn unlinkat_if_same_file(
     name: &std::ffi::CStr,
     opened_file: &File,
 ) -> io::Result<()> {
-    use std::{
-        os::fd::AsRawFd,
-        os::unix::ffi::OsStrExt,
-    };
+    use std::{os::fd::AsRawFd, os::unix::ffi::OsStrExt};
 
     let expected = FileIdentity::from_metadata(&opened_file.metadata()?);
     let named_file = Workspace::open_unix_child(
