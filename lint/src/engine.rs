@@ -1199,14 +1199,8 @@ mod fix_transaction_tests {
             .map(PathBuf::from)
             .expect("recovery directory should be reported");
 
-        assert_eq!(
-            fs::read_to_string(&first).unwrap(),
-            "concurrent edit"
-        );
-        assert_eq!(
-            fs::read_to_string(&second).unwrap(),
-            "second user edit"
-        );
+        assert_eq!(fs::read_to_string(&first).unwrap(), "concurrent edit");
+        assert_eq!(fs::read_to_string(&second).unwrap(), "second user edit");
         assert_eq!(
             fs::read_to_string(retained_path.join("first.md")).unwrap(),
             "first original"
