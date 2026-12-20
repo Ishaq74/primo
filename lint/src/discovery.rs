@@ -248,6 +248,41 @@ mod tests {
     }
 
     #[test]
+    fn read_after_discovery_rejects_a_replaced_directory_component() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let source_directory = root.path().join("src");
+        let moved_directory = root.path().join("src-original");
+        fs::create_dir(&source_directory).unwrap();
+        fs::write(source_directory.join("lib.rs"), "pub fn inside() {}").unwrap();
+        fs::write(outside.path().join("lib.rs"), "pub fn outside() {}").unwrap();
+
+        let workspace = Workspace::open(root.path()).unwrap();
+        let discovered = discover_files_in_workspace(&workspace, root.path(), &[]).unwrap();
+        assert_eq!(discovered, vec![source_directory.join("lib.rs")]);
+
+        // Model a hostile path replacement after discovery but before the
+        // analyzer opens the discovered name.
+        fs::rename(&source_directory, &moved_directory).unwrap();
+        symlink(outside.path(), &source_directory).unwrap();
+
+        let error = workspace.read_to_string(&discovered[0]).unwrap_err();
+        assert!(
+            error.raw_os_error() == Some(libc::ELOOP)
+                || error.kind() == io::ErrorKind::NotFound,
+            "expected the replaced directory component to be refused, got: {error}"
+        );
+        assert_eq!(
+            fs::read_to_string(moved_directory.join("lib.rs")).unwrap(),
+            "pub fn inside() {}"
+        );
+        assert_eq!(
+            fs::read_to_string(outside.path().join("lib.rs")).unwrap(),
+            "pub fn outside() {}"
+        );
+    }
+
+    #[test]
     fn anchored_discovery_ignores_fifo_entries_without_blocking() {
         use std::{ffi::CString, os::unix::ffi::OsStrExt};
 
