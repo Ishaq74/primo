@@ -187,3 +187,43 @@ pub fn analyze(files: &[PathBuf], rules: &[CustomRule], workspace: &Workspace) -
         diagnostics,
     }
 }
+
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink};
+    use tempfile::tempdir;
+
+    #[test]
+    fn custom_rules_read_through_workspace_and_reject_symlink_replacements() {
+        let root = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        fs::create_dir(root.path().join("src")).unwrap();
+        let safe = root.path().join("src/safe.rs");
+        let escaped = root.path().join("src/escaped.rs");
+        fs::write(&safe, "fn safe() { forbidden(); }").unwrap();
+        fs::write(outside.path().join("outside.rs"), "fn outside() { forbidden(); }").unwrap();
+        symlink(outside.path().join("outside.rs"), &escaped).unwrap();
+
+        let workspace = Workspace::open(root.path()).unwrap();
+        let rule = CustomRule {
+            id: "CUSTOM_FORBIDDEN".to_owned(),
+            contains: "forbidden".to_owned(),
+            message: "forbidden call".to_owned(),
+            severity: Severity::Warning,
+            kind: FindingKind::Recommendation,
+            extensions: vec!["rs".to_owned()],
+        };
+
+        let report = analyze(&[safe.clone(), escaped], &[rule], &workspace);
+
+        assert_eq!(report.status, AnalyzerStatus::Partial);
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].path.as_deref(), Some(safe.as_path()));
+        assert!(report
+            .message
+            .as_deref()
+            .is_some_and(|message| message.contains("could not securely read")));
+    }
+}
