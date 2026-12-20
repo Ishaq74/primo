@@ -4,6 +4,8 @@ mod engine;
 mod execution;
 pub use execution::CancellationToken;
 mod limits;
+#[cfg(target_os = "linux")]
+mod linux_sandbox_plan;
 mod markdown;
 mod model;
 mod rules;
