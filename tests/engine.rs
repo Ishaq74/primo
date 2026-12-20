@@ -563,7 +563,6 @@ fn markdown_analyzer_diagnostic_accumulation_is_bounded() {
         .contains("diagnostic limit"));
 }
 
-
 #[test]
 fn markdown_multiple_spaces_after_atx_marker_are_reported_and_fixed() {
     let directory = tempfile::tempdir().unwrap();
