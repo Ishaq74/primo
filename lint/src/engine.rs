@@ -551,6 +551,13 @@ fn apply_safe_fixes(diagnostics: &[Diagnostic], workspace: &Workspace) -> Result
 }
 
 #[cfg(unix)]
+fn next_fix_backup_size(current: u64, next_bytes: usize) -> Option<u64> {
+    let next_bytes = u64::try_from(next_bytes).ok()?;
+    let total = current.checked_add(next_bytes)?;
+    (total <= MAX_FIX_BACKUP_BYTES).then_some(total)
+}
+
+#[cfg(unix)]
 fn commit_staged_fixes(
     staged: Vec<(PathBuf, String, String, usize)>,
     workspace: &Workspace,
@@ -571,9 +578,7 @@ fn commit_staged_fixes(
     // private temporary directory remains if rollback cannot safely complete
     // or the process is forcibly interrupted.
     for (path, original, _, _) in &staged {
-        total_backup_bytes = total_backup_bytes
-            .checked_add(original.len() as u64)
-            .filter(|total| *total <= MAX_FIX_BACKUP_BYTES)
+        total_backup_bytes = next_fix_backup_size(total_backup_bytes, original.len())
             .ok_or_else(|| {
                 LintError::FixApplication(format!(
                     "recovery snapshots exceed the {} MiB transaction limit",
@@ -1124,6 +1129,13 @@ mod fix_transaction_tests {
 mod fix_transaction_tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn recovery_snapshot_budget_is_checked_without_overflow() {
+        assert_eq!(next_fix_backup_size(MAX_FIX_BACKUP_BYTES - 1, 1), Some(MAX_FIX_BACKUP_BYTES));
+        assert_eq!(next_fix_backup_size(MAX_FIX_BACKUP_BYTES, 1), None);
+        assert_eq!(next_fix_backup_size(u64::MAX, 1), None);
+    }
 
     #[test]
     fn later_conflict_rolls_back_earlier_replacements_without_overwriting_user_edits() {
