@@ -114,13 +114,7 @@ impl SandboxAssessment {
     /// is claimed.
     pub const fn broker_only(requested: IsolationRequirements) -> Self {
         let broker = CapabilitySet::broker_only();
-        Self {
-            backend_id: None,
-            requested,
-            available: broker,
-            activated: broker,
-            verified: broker,
-        }
+        Self::from_backend(None, requested, broker, broker, broker)
     }
 
     pub const fn backend_id(self) -> Option<&'static str> {
@@ -151,6 +145,22 @@ impl SandboxAssessment {
     }
 
 
+    pub(crate) const fn from_backend(
+        backend_id: Option<&'static str>,
+        requested: IsolationRequirements,
+        available: CapabilitySet,
+        activated: CapabilitySet,
+        verified: CapabilitySet,
+    ) -> Self {
+        Self {
+            backend_id,
+            requested,
+            available,
+            activated,
+            verified,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) const fn for_test(
         requested: IsolationRequirements,
@@ -158,13 +168,13 @@ impl SandboxAssessment {
         activated: CapabilitySet,
         verified: CapabilitySet,
     ) -> Self {
-        Self {
-            backend_id: Some("test-backend"),
+        Self::from_backend(
+            Some("test-backend"),
             requested,
             available,
             activated,
             verified,
-        }
+        )
     }
 }
 
