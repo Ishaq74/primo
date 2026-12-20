@@ -743,8 +743,7 @@ impl Workspace {
             false,
         )?;
         let named_temporary_metadata = named_temporary.metadata()?;
-        if FileIdentity::from_metadata(&named_temporary_metadata) != replacement_identity
-        {
+        if FileIdentity::from_metadata(&named_temporary_metadata) != replacement_identity {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "temporary fix file was replaced before installation",
@@ -770,8 +769,7 @@ impl Workspace {
 
         let installed = Self::open_unix_child(&directory, file_name, false)?;
         let installed_metadata = installed.metadata()?;
-        if FileIdentity::from_metadata(&installed_metadata) != replacement_identity
-        {
+        if FileIdentity::from_metadata(&installed_metadata) != replacement_identity {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "replacement was changed by another process during installation",
