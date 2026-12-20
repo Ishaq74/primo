@@ -27,6 +27,7 @@ use crate::limits::MAX_SOURCE_FILE_BYTES;
 pub(crate) enum UnixEntryKind {
     Directory,
     RegularFile,
+    Symlink,
     Other,
 }
 
@@ -204,6 +205,8 @@ impl Workspace {
             UnixEntryKind::Directory
         } else if file_type == libc::S_IFREG {
             UnixEntryKind::RegularFile
+        } else if file_type == libc::S_IFLNK {
+            UnixEntryKind::Symlink
         } else {
             UnixEntryKind::Other
         })
@@ -383,6 +386,44 @@ impl Workspace {
         }
     }
 
+    /// Identifies a final symbolic link without following it.
+    pub(crate) fn is_symlink(&self, path: &Path) -> io::Result<bool> {
+        #[cfg(unix)]
+        {
+            let relative = self.relative_path(path)?;
+            if relative.as_os_str().is_empty() {
+                return Ok(false);
+            }
+            let parent = relative.parent().unwrap_or_else(|| Path::new(""));
+            let directory = match self.open_unix_directory_relative(parent) {
+                Ok(directory) => directory,
+                Err(error)
+                    if error.kind() == io::ErrorKind::NotFound
+                        || error.raw_os_error() == Some(libc::ELOOP) =>
+                {
+                    return Ok(false);
+                }
+                Err(error) => return Err(error),
+            };
+            let name = relative.file_name().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "workspace path must identify an entry",
+                )
+            })?;
+            Ok(Self::classify_unix_child(&directory, name)? == UnixEntryKind::Symlink)
+        }
+        #[cfg(not(unix))]
+        {
+            let relative = self.relative_path(path)?;
+            match fs::symlink_metadata(self.root.join(relative)) {
+                Ok(metadata) => Ok(metadata.file_type().is_symlink()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(error),
+            }
+        }
+    }
+
     /// Checks lexical containment without following filesystem links.
     pub(crate) fn contains_path(&self, path: &Path) -> bool {
         self.relative_path(path).is_ok()
@@ -412,7 +453,9 @@ impl Workspace {
             )
         })?;
         match Self::classify_unix_child(&directory, name) {
-            Ok(kind) if kind != UnixEntryKind::Other => Ok(Some(kind)),
+            Ok(kind) if kind != UnixEntryKind::Other && kind != UnixEntryKind::Symlink => {
+                Ok(Some(kind))
+            }
             Ok(_) => Ok(None),
             Err(error)
                 if error.kind() == io::ErrorKind::NotFound
@@ -741,6 +784,7 @@ mod entry_metadata_tests {
 
         assert!(workspace.is_dir(&root.path().join("real-dir")).unwrap());
         assert!(!workspace.exists(&root.path().join("linked.md")).unwrap());
+        assert!(workspace.is_symlink(&root.path().join("linked.md")).unwrap());
         assert!(!workspace.is_dir(&root.path().join("linked-dir")).unwrap());
     }
 }
