@@ -272,7 +272,7 @@ impl LintEngine {
         }
 
         if !config.custom_rules.is_empty() {
-            analyzers.push(custom::analyze(&selected, &config.custom_rules));
+            analyzers.push(custom::analyze(&selected, &config.custom_rules, &workspace));
         }
         apply_rule_overrides(&mut analyzers, &config.rules);
         for analyzer in &mut analyzers {
