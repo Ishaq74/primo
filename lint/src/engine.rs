@@ -1213,7 +1213,7 @@ mod fix_transaction_tests {
         );
         assert_eq!(
             fs::read_to_string(retained_path.join("second.md")).unwrap(),
-            "second user edit"
+            "second original"
         );
 
         fs::remove_dir_all(retained_path).unwrap();
