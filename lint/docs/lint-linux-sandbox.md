@@ -1,0 +1,131 @@
+# Primo Lint — Linux sandbox implementation decision
+
+Status: implementation design; no Linux sandbox is enabled by this document.
+
+## 1. Objective
+
+Provide a Linux-only backend for the `restricted` profile without claiming that a namespace, a helper executable, or a successful setup call is sufficient evidence of isolation.
+
+The backend must prepare the complete execution boundary before Cargo or any build script/proc macro starts. Missing kernel features, missing permissions, missing resource controllers, or an incomplete filesystem view must cause an explicit refusal. There is no fallback to `local`.
+
+## 2. Candidate composition
+
+The first candidate is a composed, rootless Linux sandbox:
+
+| Concern | Candidate mechanism | Required evidence |
+|---|---|---|
+| Mount and filesystem view | Bubblewrap-created mount namespace, explicit read-only binds, isolated writable build area; evaluate Landlock as a second restriction layer | Probe and verify the exact mounts/rules; no ambient home, secrets, sockets, or project write access |
+| Network | New network namespace with no external interfaces | Verify namespace identity and demonstrate denied egress from the child |
+| Process tree | PID namespace with a reaper, parent-death handling, and cgroup membership | Descendant adversarial tests and complete teardown |
+| CPU, memory, process count | Delegated cgroup v2 controllers | Write limits, read them back, and test actual enforcement |
+| Wall time and output | Existing broker deadline and bounded pipe readers, plus process-group/cgroup teardown | Timeout, cancellation, output-flood, and descendant tests |
+| Syscall filtering | Seccomp-BPF only for a later strict profile | A separately reviewed policy and syscall-denial conformance tests |
+
+The table is a candidate composition, not a declaration that these controls have been implemented.
+
+### Why Bubblewrap is only a building block
+
+Bubblewrap is a low-level namespace and mount setup tool. Its maintainers explicitly state that it is not a ready-made sandbox policy: the caller is responsible for the arguments that define the security boundary. It can construct mount, user, PID, IPC, UTS, and network namespaces, provide a PID 1 reaper, and load a seccomp filter. Those features are useful, but they do not choose safe mounts, remove secrets, define a Cargo toolchain view, or impose cgroup resource quotas for Primo.
+
+Upstream references:
+- https://github.com/containers/bubblewrap
+- https://github.com/containers/bubblewrap/blob/main/README.md
+- https://github.com/containers/bubblewrap/blob/main/bwrap.xml
+
+Bubblewrap would be an explicitly documented **system runtime prerequisite**, not a Cargo crate dependency. This avoids adding a Rust wrapper crate that only forwards command-line options, but it does introduce an external executable into the trusted computing base. Before use, Primo must resolve it from a controlled system path, reject project-controlled binaries and unsafe writable locations, validate its supported version/options, and fail closed if it is absent or unsuitable. The package/version and supported distribution matrix must be pinned before enabling the backend.
+
+Bubblewrap alone is not sufficient. In particular, its cgroup namespace option is not a resource quota. Resource limits require a writable delegated cgroup v2 subtree. The backend must create a private child cgroup, apply and read back memory/CPU/PID limits, place the sandbox launcher in it before untrusted code starts, and remove it after all descendants exit. If the host does not delegate the required controllers, the backend must refuse.
+
+### Landlock decision
+
+Landlock remains a candidate defense-in-depth layer, not a substitute for a correct mount namespace. Its ABI and handled rights vary by kernel. The backend must query the ABI, intersect the requested rights with those actually supported, and refuse if any mandatory filesystem right is unavailable. Enforcement for an unprivileged process requires `no_new_privs` (or a suitable capability); Primo must verify successful enforcement on the exact child before launch.
+
+Primary reference: https://www.kernel.org/doc/html/latest/userspace-api/landlock.html
+
+No Landlock Rust crate is proposed at this stage. The repository already has a Unix `libc` dependency, but syscall structures/constants and ABI compatibility must be reviewed before deciding whether direct syscalls are maintainable. A new dependency will be considered only if it materially reduces unsafe code without obscuring ABI/version behavior.
+
+## 3. Filesystem layout and Cargo integration
+
+The current Cargo runner assumes host absolute paths and a temporary Cargo home. Those paths cannot be passed through unchanged once the process runs in a private mount namespace.
+
+The backend must construct an explicit path map:
+
+- Project root: mounted read-only at a stable sandbox path such as `/workspace`.
+- Cargo manifest: rewritten to the sandbox path; never expose the host absolute path to the child.
+- Cargo home and registry cache: read-only during offline verification.
+- Rustup home and selected toolchain: read-only, with only the exact required toolchain/runtime directories exposed.
+- Cargo target output: a dedicated writable area with an enforceable aggregate size bound.
+- Temporary files: a private writable temporary directory with a documented size bound.
+- System runtime: only the required executable, dynamic linker, shared libraries, compiler/linker tools, headers, and minimal configuration files. Do not bind the entire host home or unrestricted `/etc`.
+- Environment: reconstruct from the broker's allowlist and rewrite path-valued variables to their sandbox paths.
+- File descriptors: close all unrelated descriptors; do not expose agent sockets, terminal descriptors, credentials, or host IPC sockets.
+
+The source workspace remains read-only during Cargo verification. Cargo's target output and temporary data must not be placed inside the source tree. The existing per-project target directory lifecycle must be revisited: a writable host directory is not automatically a bounded filesystem. A tmpfs or quota-backed storage strategy must provide a real aggregate disk bound, and its lifecycle must preserve build outputs across the Cargo phases that share a target directory.
+
+The backend must not infer that a path is safe from string prefix checks alone. Bind sources must be opened/validated against the intended workspace/toolchain roots, and symlink/reparse/mount behavior must be included in the filesystem threat tests.
+
+## 4. Resource limits and support gates
+
+A backend may report `ResourceLimits::Verified` only when every limit represented by the selected profile is actually enforced. `RLIMIT_FSIZE` is a per-file bound, not an aggregate disk quota; `CARGO_NET_OFFLINE` is not network isolation; a cgroup namespace is not a resource controller; and killing the direct child is not proof that descendants are gone.
+
+The initial Linux support gate is therefore deliberately strict:
+
+1. Bubblewrap is present, trusted, and supports every required option.
+2. Required user/mount/PID/network namespaces can be created without privilege escalation.
+3. The workspace and toolchain mount graph is complete and contains no unapproved host paths.
+4. Network isolation is active and independently tested.
+5. The required cgroup v2 controllers are delegated and writable; limits are applied and read back before launch.
+6. Aggregate writable storage has an enforceable size limit.
+7. Process descendants remain contained and are all terminated on timeout/cancellation.
+8. The adversarial conformance suite passes on the exact kernel/distribution/runtime tuple.
+
+Until all eight gates are met, the backend reports the corresponding capability as unavailable and `restricted` remains unavailable. `strict` additionally requires a reviewed seccomp policy and its own conformance suite.
+
+## 5. Rust implementation boundaries
+
+The platform backend will implement the existing internal `SandboxBackend` trait. It must own setup, launch, wait, cancellation, teardown, and error mapping. The generic `ProcessRunner` must not launch Cargo outside the boundary.
+
+Unsafe code should be isolated to the smallest Linux-specific module and each unsafe block must explain:
+- the kernel API and ABI being called;
+- pointer, descriptor, and buffer validity requirements;
+- ownership and cleanup of file descriptors and temporary kernel objects;
+- why the call occurs before untrusted code can execute;
+- how errors cause fail-closed teardown.
+
+The generic policy module remains platform-neutral. It must not infer Linux capabilities from `cfg(target_os = "linux")`; runtime probes and per-execution verification determine the report.
+
+## 6. Required tests
+
+### Unit tests
+
+- Deterministic command and mount-plan construction from a typed request.
+- Host-to-sandbox path rewriting, including nested Cargo projects.
+- Rejection of paths outside approved roots, symlinks, project-provided executables, unsafe helper paths, and unsupported helper versions.
+- Cgroup controller discovery, limit write/read-back, and cleanup error handling.
+- Capability-state transitions: unavailable → available → activated → verified only after the corresponding evidence exists.
+
+### Linux integration tests
+
+- The sandbox can read only the declared workspace/toolchain/runtime inputs.
+- Writes to the source workspace fail; writes to the dedicated target/temp area succeed within the configured aggregate bound.
+- TCP, UDP, DNS, IPv4/IPv6, loopback, and inherited network descriptors cannot reach the host/network.
+- A child process cannot see or signal host processes and cannot escape teardown by forking, re-parenting, detaching, or creating a new session.
+- Memory, CPU, PID, wall-time, disk, and output limits are actually enforced.
+- A deliberately malicious build script cannot read a host sentinel outside the allowlist, modify the source workspace, or communicate over the network.
+- Any setup failure before the exec barrier proves that the untrusted payload never started.
+- Timeout, cancellation, normal exit, child crash, and broker failure all clean up the complete process tree and cgroup.
+- Concurrent host edits are not overwritten by sandbox setup or teardown.
+
+Integration tests must distinguish “host does not support this prerequisite” from “backend violated the security property”. Unsupported hosts must produce a clear skip/refusal reason; they must never count as a passing conformance environment.
+
+## 7. Validation and rollout
+
+- Run formatting, tests, Clippy, MSRV, and license audit on the full configured matrix.
+- Run the adversarial suite on a Linux runner with the required namespace and delegated cgroup v2 capabilities. A generic hosted runner is not assumed to expose these capabilities.
+- Record kernel release, Landlock ABI, cgroup controller availability, Bubblewrap version, and relevant privilege/delegation state in test artifacts.
+- Keep `restricted` and `strict` unavailable in every build until the conformance environment and exact supported tuple are reproducible.
+- Enable only the capability set actually demonstrated by the tests. Do not enable `strict` as a side effect of implementing `restricted`.
+
+## 8. Explicit non-goals
+
+This backend is not a VM and does not defend against kernel vulnerabilities, host compromise, privileged hostile host processes, hardware attacks, or defects in Bubblewrap or the kernel. Its guarantees apply only to the documented and tested Linux configurations.
