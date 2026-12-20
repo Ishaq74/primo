@@ -998,8 +998,8 @@ where
         after_backup(&path);
 
         if let Err(error) = fs::hard_link(&temporary_path, &path) {
-            let restore_current = fs::hard_link(&backup_path, &path)
-                .and_then(|()| fs::remove_file(&backup_path));
+            let restore_current =
+                fs::hard_link(&backup_path, &path).and_then(|()| fs::remove_file(&backup_path));
             if restore_current.is_ok() {
                 prepared[index].original_backed_up = false;
             }
