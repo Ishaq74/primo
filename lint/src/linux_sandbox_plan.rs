@@ -47,6 +47,7 @@ pub(crate) enum MountPlanError {
     SourceIsSymlink,
     SourceIsNotDirectory,
     SourceUnavailable(String),
+    SourceConflict(PathBuf),
     DestinationConflict(PathBuf),
 }
 
@@ -81,6 +82,13 @@ impl MountPlan {
         let source = validate_source_directory(source)?;
 
         for existing in &self.mounts {
+            if source == existing.source
+                || source.starts_with(&existing.source)
+                || existing.source.starts_with(&source)
+            {
+                return Err(MountPlanError::SourceConflict(existing.source.clone()));
+            }
+
             if destination == existing.destination
                 || destination.starts_with(&existing.destination)
                 || existing.destination.starts_with(destination)
@@ -321,6 +329,28 @@ mod tests {
         assert_eq!(
             plan.add(second.path(), Path::new("/"), MountAccess::ReadWrite,),
             Err(MountPlanError::InvalidDestination)
+        );
+    }
+
+    #[test]
+    fn rejects_overlapping_sources_even_when_destinations_are_separate() {
+        let workspace = tempfile::tempdir().unwrap();
+        let target = workspace.path().join("target");
+        fs::create_dir(&target).unwrap();
+        let mut plan = MountPlan::default();
+
+        plan.add(
+            workspace.path(),
+            Path::new("/workspace"),
+            MountAccess::ReadOnly,
+        )
+        .unwrap();
+
+        assert_eq!(
+            plan.add(&target, Path::new("/build-target"), MountAccess::ReadWrite),
+            Err(MountPlanError::SourceConflict(
+                fs::canonicalize(workspace.path()).unwrap()
+            ))
         );
     }
 
