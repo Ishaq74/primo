@@ -159,7 +159,7 @@ fn discover_files_anchored(
                 },
             );
         }
-        UnixEntryKind::Other => return Ok(Vec::new()),
+        UnixEntryKind::Symlink | UnixEntryKind::Other => return Ok(Vec::new()),
         UnixEntryKind::Directory => {}
     }
     if target.file_name().is_some_and(|name| {
@@ -211,7 +211,7 @@ fn discover_files_anchored(
                     }
                 }
                 Ok(UnixEntryKind::RegularFile) if is_supported(&path) => files.push(path),
-                Ok(UnixEntryKind::RegularFile | UnixEntryKind::Other) => {}
+                Ok(UnixEntryKind::RegularFile | UnixEntryKind::Symlink | UnixEntryKind::Other) => {}
                 Err(error)
                     if error.kind() == io::ErrorKind::NotFound
                         || error.raw_os_error() == Some(libc::ELOOP) =>
