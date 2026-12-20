@@ -386,41 +386,69 @@ impl Workspace {
         }
     }
 
-    /// Identifies a final symbolic link without following it.
+    /// Identifies a symbolic link in any path component without following it.
     pub(crate) fn is_symlink(&self, path: &Path) -> io::Result<bool> {
+        let relative = self.relative_path(path)?;
+        if relative.as_os_str().is_empty() {
+            return Ok(false);
+        }
+
         #[cfg(unix)]
         {
-            let relative = self.relative_path(path)?;
-            if relative.as_os_str().is_empty() {
-                return Ok(false);
-            }
-            let parent = relative.parent().unwrap_or_else(|| Path::new(""));
-            let directory = match self.open_unix_directory_relative(parent) {
-                Ok(directory) => directory,
-                Err(error)
-                    if error.kind() == io::ErrorKind::NotFound
-                        || error.raw_os_error() == Some(libc::ELOOP) =>
-                {
-                    return Ok(false);
+            let mut directory = self.duplicate_root_handle()?;
+            let mut components = relative.components().peekable();
+            while let Some(component) = components.next() {
+                let Component::Normal(name) = component else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "invalid workspace path component",
+                    ));
+                };
+                let kind = match Self::classify_unix_child(&directory, name) {
+                    Ok(kind) => kind,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+                    Err(error) => return Err(error),
+                };
+                if kind == UnixEntryKind::Symlink {
+                    return Ok(true);
                 }
-                Err(error) => return Err(error),
-            };
-            let name = relative.file_name().ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "workspace path must identify an entry",
-                )
-            })?;
-            Ok(Self::classify_unix_child(&directory, name)? == UnixEntryKind::Symlink)
+                if components.peek().is_some() {
+                    if kind != UnixEntryKind::Directory {
+                        return Ok(false);
+                    }
+                    directory = match Self::open_unix_child(&directory, name, true) {
+                        Ok(directory) => directory,
+                        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+                            return Ok(true);
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                            return Ok(false);
+                        }
+                        Err(error) => return Err(error),
+                    };
+                }
+            }
+            Ok(false)
         }
         #[cfg(not(unix))]
         {
-            let relative = self.relative_path(path)?;
-            match fs::symlink_metadata(self.root.join(relative)) {
-                Ok(metadata) => Ok(metadata.file_type().is_symlink()),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-                Err(error) => Err(error),
+            let mut candidate = self.root.clone();
+            for component in relative.components() {
+                let Component::Normal(name) = component else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "invalid workspace path component",
+                    ));
+                };
+                candidate.push(name);
+                match fs::symlink_metadata(&candidate) {
+                    Ok(metadata) if metadata.file_type().is_symlink() => return Ok(true),
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+                    Err(error) => return Err(error),
+                }
             }
+            Ok(false)
         }
     }
 
@@ -788,5 +816,8 @@ mod entry_metadata_tests {
             .is_symlink(&root.path().join("linked.md"))
             .unwrap());
         assert!(!workspace.is_dir(&root.path().join("linked-dir")).unwrap());
+        assert!(workspace
+            .is_symlink(&root.path().join("linked-dir/secret.md"))
+            .unwrap());
     }
 }
