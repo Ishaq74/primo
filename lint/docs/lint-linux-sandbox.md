@@ -124,6 +124,17 @@ Unsafe code should be isolated to the smallest Linux-specific module and each un
 
 The generic policy module remains platform-neutral. It must not infer Linux capabilities from `cfg(target_os = "linux")`; runtime probes and per-execution verification determine the report.
 
+### Execution interface prerequisite
+
+The current `SandboxBackend::execute` signature is not yet sufficient for a real backend. It receives an `ExecutionRequest` whose fields are private to `execution.rs`, and the supplied `ProcessRunner` currently resolves and launches Cargo directly. Calling that runner after preparing namespaces would therefore still start Cargo outside Bubblewrap; wrapping Cargo also requires sandbox-visible manifest/target paths and a launcher-aware process lifecycle.
+
+Before implementing `linux_sandbox.rs`, the execution contract must be refactored so that:
+- the backend receives a typed, immutable description of the command, environment, paths, timeout, output bounds, and cancellation state without exposing mutable broker internals;
+- the backend can construct the complete sandbox launch specification, including host-to-sandbox path mapping and the trusted launcher;
+- process supervision supports the backend's pre-exec requirements (notably cgroup placement before untrusted code can run), bounded output, cancellation, timeout, and complete descendant teardown;
+- the broker cannot accidentally fall back to invoking the host Cargo executable for a request that requires isolation.
+
+This is an architectural prerequisite, not a convenience API. Do not work around it by adding a `bwrap` prefix to Cargo arguments or by calling the current runner after namespace setup. Keep the existing fail-closed behavior until the contract and its tests prove the full launch path is inside the boundary.
 ## 6. Required tests
 
 ### Unit tests
