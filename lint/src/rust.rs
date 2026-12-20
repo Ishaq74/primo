@@ -69,11 +69,18 @@ pub fn analyze(
         Err(error) => {
             return AnalyzerResult {
                 analyzer: "rust".to_owned(),
-                status: if native_failures.is_empty() { AnalyzerStatus::Skipped } else { AnalyzerStatus::Partial },
+                status: if native_failures.is_empty() {
+                    AnalyzerStatus::Skipped
+                } else {
+                    AnalyzerStatus::Partial
+                },
                 message: Some(if native_failures.is_empty() {
                     format!("Cargo checks were skipped: {error}")
                 } else {
-                    format!("native analysis incomplete; Cargo execution was refused: {error}; {}", native_failures.join("; "))
+                    format!(
+                        "native analysis incomplete; Cargo execution was refused: {error}; {}",
+                        native_failures.join("; ")
+                    )
                 }),
                 diagnostics,
             };
@@ -415,7 +422,11 @@ impl<'ast> Visit<'ast> for NativeRustVisitor<'_> {
     }
 }
 
-fn analyze_root(root: PathBuf, timeout_seconds: u64, decision: &ExecutionDecision) -> AnalyzerResult {
+fn analyze_root(
+    root: PathBuf,
+    timeout_seconds: u64,
+    decision: &ExecutionDecision,
+) -> AnalyzerResult {
     let mut diagnostics = Vec::new();
     let mut failures = Vec::new();
     let mut completed_checks = 0_usize;
@@ -572,7 +583,9 @@ fn run_cargo(
     timeout_seconds: u64,
 ) -> std::io::Result<std::process::Output> {
     if decision.operation() != ExternalOperation::CargoVerification {
-        return Err(std::io::Error::other("execution decision does not authorize Cargo verification"));
+        return Err(std::io::Error::other(
+            "execution decision does not authorize Cargo verification",
+        ));
     }
     debug_assert_eq!(decision.operation(), ExternalOperation::CargoVerification);
     let mut command = Command::new("cargo");

@@ -160,7 +160,9 @@ pub enum PolicyError {
 impl fmt::Display for PolicyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::PermissionRequired => f.write_str("external execution was not explicitly authorized"),
+            Self::PermissionRequired => {
+                f.write_str("external execution was not explicitly authorized")
+            }
             Self::NetworkIsolationUnavailable => f.write_str(
                 "network access is denied by default, but no backend can enforce network isolation",
             ),
@@ -299,13 +301,24 @@ impl SecurityPolicy {
         let r = self.requirements();
         let mut missing = Vec::new();
         if r.network && !capabilities.network { missing.push(Capability::NetworkIsolation); }
-        if r.filesystem && !capabilities.filesystem { missing.push(Capability::FilesystemIsolation); }
-        if r.process_tree && !capabilities.process_tree { missing.push(Capability::ProcessTreeIsolation); }
+        if r.filesystem && !capabilities.filesystem {
+            missing.push(Capability::FilesystemIsolation);
+        }
+        if r.process_tree && !capabilities.process_tree {
+            missing.push(Capability::ProcessTreeIsolation);
+        }
         if r.resources && !capabilities.resources { missing.push(Capability::ResourceLimits); }
-        if r.syscall_filter && !capabilities.syscall_filter { missing.push(Capability::SyscallFilter); }
-        if r.verified_backend && !capabilities.verified_backend { missing.push(Capability::VerifiedBackend); }
+        if r.syscall_filter && !capabilities.syscall_filter {
+            missing.push(Capability::SyscallFilter);
+        }
+        if r.verified_backend && !capabilities.verified_backend {
+            missing.push(Capability::VerifiedBackend);
+        }
         if !missing.is_empty() {
-            if self.profile == SecurityProfile::Local && missing.len() == 1 && missing[0] == Capability::NetworkIsolation {
+            if self.profile == SecurityProfile::Local
+                && missing.len() == 1
+                && missing[0] == Capability::NetworkIsolation
+            {
                 return Err(PolicyError::NetworkIsolationUnavailable);
             }
             return Err(PolicyError::MissingCapabilities(missing));
@@ -361,11 +374,19 @@ mod tests {
 
     #[test]
     fn permission_is_required_even_when_backend_is_available() {
-        for profile in [SecurityProfile::Local, SecurityProfile::Restricted, SecurityProfile::Strict] {
+        for profile in [
+            SecurityProfile::Local,
+            SecurityProfile::Restricted,
+            SecurityProfile::Strict,
+        ] {
             let policy = SecurityPolicy::for_profile(profile)
                 .with_network_policy(NetworkPolicy::Allow);
             assert_eq!(
-                policy.authorize(ExternalOperation::CargoVerification, ExecutionPermission::Denied, &all_caps()),
+                policy.authorize(
+                    ExternalOperation::CargoVerification,
+                    ExecutionPermission::Denied,
+                    &all_caps(),
+                ),
                 Err(PolicyError::PermissionRequired)
             );
         }
@@ -454,7 +475,11 @@ mod tests {
                 mask & 8 != 0, mask & 16 != 0, mask & 32 != 0,
             );
             for profile in [SecurityProfile::Local, SecurityProfile::Restricted, SecurityProfile::Strict] {
-                let network = if profile == SecurityProfile::Local { NetworkPolicy::Allow } else { NetworkPolicy::Deny };
+                let network = if profile == SecurityProfile::Local {
+                    NetworkPolicy::Allow
+                } else {
+                    NetworkPolicy::Deny
+                };
                 let policy = SecurityPolicy::for_profile(profile).with_network_policy(network);
                 let requirements = policy.requirements();
                 let expected = (!requirements.network || mask & 1 != 0)
@@ -463,10 +488,22 @@ mod tests {
                     && (!requirements.resources || mask & 8 != 0)
                     && (!requirements.syscall_filter || mask & 16 != 0)
                     && (!requirements.verified_backend || mask & 32 != 0);
-                let granted = policy.authorize(ExternalOperation::CargoVerification, allow(), &caps);
-                assert_eq!(granted.is_ok(), expected, "profile={profile:?}, capability mask={mask}");
+                let granted = policy.authorize(
+                    ExternalOperation::CargoVerification,
+                    allow(),
+                    &caps,
+                );
                 assert_eq!(
-                    policy.authorize(ExternalOperation::CargoVerification, ExecutionPermission::Denied, &caps),
+                    granted.is_ok(),
+                    expected,
+                    "profile={profile:?}, capability mask={mask}"
+                );
+                assert_eq!(
+                    policy.authorize(
+                        ExternalOperation::CargoVerification,
+                        ExecutionPermission::Denied,
+                        &caps,
+                    ),
                     Err(PolicyError::PermissionRequired)
                 );
             }
@@ -480,7 +517,11 @@ mod tests {
             SecurityPolicy::default()
                 .with_network_policy(NetworkPolicy::Allow)
                 .with_resource_limits(limits)
-                .authorize(ExternalOperation::CargoVerification, allow(), &BackendCapabilities::none()),
+                .authorize(
+                    ExternalOperation::CargoVerification,
+                    allow(),
+                    &BackendCapabilities::none(),
+                ),
             Err(PolicyError::InvalidResourceLimits)
         );
     }

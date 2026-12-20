@@ -1,5 +1,8 @@
 use clap::{Parser, Subcommand, ValueEnum};
-use primo_lint::{ExecutionPermission, LintEngine, LintError, LintRequest, NetworkPolicy, SecurityPolicy, SecurityProfile, Selection};
+use primo_lint::{
+    ExecutionPermission, LintEngine, LintError, LintRequest, NetworkPolicy, SecurityPolicy,
+    SecurityProfile, Selection,
+};
 use similar::TextDiff;
 use std::{collections::BTreeMap, fs, path::PathBuf, process::ExitCode};
 
@@ -62,7 +65,11 @@ enum Commands {
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
-enum SecurityProfileArg { Local, Restricted, Strict }
+enum SecurityProfileArg {
+    Local,
+    Restricted,
+    Strict,
+}
 
 impl From<SecurityProfileArg> for SecurityProfile {
     fn from(value: SecurityProfileArg) -> Self {
@@ -178,8 +185,16 @@ fn execute(cli: Cli) -> Result<i32, (i32, String)> {
             request.apply_fixes = fix;
             request.diff = diff;
             request.security_policy = SecurityPolicy::for_profile(security_profile.into())
-                .with_network_policy(if allow_network { NetworkPolicy::Allow } else { NetworkPolicy::Deny });
-            request.execution_permission = if allow_external_execution { ExecutionPermission::Granted } else { ExecutionPermission::Denied };
+                .with_network_policy(if allow_network {
+                    NetworkPolicy::Allow
+                } else {
+                    NetworkPolicy::Deny
+                });
+            request.execution_permission = if allow_external_execution {
+                ExecutionPermission::Granted
+            } else {
+                ExecutionPermission::Denied
+            };
             request.cargo_timeout_seconds = cargo_timeout_seconds;
 
             let report = LintEngine::new().run(request).map_err(map_error)?;

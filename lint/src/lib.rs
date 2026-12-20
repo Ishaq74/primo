@@ -14,4 +14,8 @@ pub use model::{
     LintError, LintReport, ReportStatus, Severity, TextEdit,
 };
 pub use rules::{find_rule, rules, RuleInfo};
-pub use security::{BackendCapabilities, Capability, EffectiveGuarantees, ExecutionDecision, ExecutionPermission, ExternalOperation, FilesystemScope, IsolationRequirements, NetworkPolicy, PolicyError, ResourceLimits, SecurityPolicy, SecurityProfile};
+pub use security::{
+    BackendCapabilities, Capability, EffectiveGuarantees, ExecutionDecision, ExecutionPermission,
+    ExternalOperation, FilesystemScope, IsolationRequirements, NetworkPolicy, PolicyError,
+    ResourceLimits, SecurityPolicy, SecurityProfile,
+};
