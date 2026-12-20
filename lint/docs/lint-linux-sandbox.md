@@ -36,6 +36,8 @@ Bubblewrap would be an explicitly documented **system runtime prerequisite**, no
 
 Bubblewrap alone is not sufficient. In particular, its cgroup namespace option is not a resource quota. Resource limits require a writable delegated cgroup v2 subtree. The backend must create a private child cgroup, apply and read back memory/CPU/PID limits, place the sandbox launcher in it before untrusted code starts, and remove it after all descendants exit. If the host does not delegate the required controllers, the backend must refuse.
 
+Bubblewrap's `--size BYTES --tmpfs DEST` option can cap a per-execution target or temporary filesystem. This is preferable to treating a per-file `RLIMIT_FSIZE` as an aggregate disk quota. The exact Bubblewrap version must be checked for this option, and the mounted filesystem size must be verified inside the sandbox. Upstream option reference: https://github.com/containers/bubblewrap/blob/main/bwrap.xml.
+
 ### Landlock decision
 
 Landlock remains a candidate defense-in-depth layer, not a substitute for a correct mount namespace. Its ABI and handled rights vary by kernel. The backend must query the ABI, intersect the requested rights with those actually supported, and refuse if any mandatory filesystem right is unavailable. Enforcement for an unprivileged process requires `no_new_privs` (or a suitable capability); Primo must verify successful enforcement on the exact child before launch.
@@ -54,8 +56,8 @@ The backend must construct an explicit path map:
 - Cargo manifest: rewritten to the sandbox path; never expose the host absolute path to the child.
 - Cargo home and registry cache: read-only during offline verification.
 - Rustup home and selected toolchain: read-only, with only the exact required toolchain/runtime directories exposed.
-- Cargo target output: a dedicated writable area with an enforceable aggregate size bound.
-- Temporary files: a private writable temporary directory with a documented size bound.
+- Cargo target output: a dedicated writable tmpfs with an explicit size cap. The first implementation accepts that each Cargo invocation gets a fresh target area, so `check` and `clippy` may recompile independently; preserving target caches is a later optimization and must not weaken the disk bound.
+- Temporary files: a private writable tmpfs with its own explicit size cap.
 - System runtime: only the required executable, dynamic linker, shared libraries, compiler/linker tools, headers, and minimal configuration files. Do not bind the entire host home or unrestricted `/etc`.
 - Environment: reconstruct from the broker's allowlist and rewrite path-valued variables to their sandbox paths.
 - File descriptors: close all unrelated descriptors; do not expose agent sockets, terminal descriptors, credentials, or host IPC sockets.
