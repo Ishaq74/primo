@@ -1236,6 +1236,35 @@ mod tests {
         }
     }
 
+    struct FakeSandboxBackend {
+        capabilities: BackendCapabilities,
+        executed: Arc<AtomicBool>,
+    }
+
+    impl SandboxBackend for FakeSandboxBackend {
+        fn capabilities(&self) -> BackendCapabilities {
+            self.capabilities
+        }
+
+        fn execute(
+            &self,
+            request: &ExecutionRequest,
+            runner: &dyn ProcessRunner,
+            requirements: IsolationRequirements,
+        ) -> Result<ExecutionOutput, ExecutionError> {
+            if !self.capabilities.satisfies(requirements) {
+                return Err(ExecutionError::SandboxCapabilitiesUnverified);
+            }
+            self.executed.store(true, Ordering::SeqCst);
+            runner.run(request)
+        }
+    }
+
+    fn verified_backend_capabilities() -> BackendCapabilities {
+        use crate::security::CapabilityState::Verified;
+        BackendCapabilities::new(Verified, Verified, Verified, Verified, Verified, Verified)
+    }
+
     #[test]
     fn cancelled_request_is_rejected_before_process_creation() {
         let token = CancellationToken::new();
@@ -1259,6 +1288,68 @@ mod tests {
         .with_cancellation(token);
         let result = ExecutionBroker::system(Path::new(".")).execute(&decision, request);
         assert_eq!(result.unwrap_err(), ExecutionError::Cancelled);
+    }
+
+    #[test]
+    fn broker_refuses_to_launch_when_backend_capabilities_are_not_verified() {
+        use crate::security::CapabilityState::{Activated, Verified};
+
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let executed = Arc::new(AtomicBool::new(false));
+        let backend = FakeSandboxBackend {
+            capabilities: BackendCapabilities::new(
+                Activated, Verified, Verified, Verified, Verified, Verified,
+            ),
+            executed: Arc::clone(&executed),
+        };
+        let broker = ExecutionBroker::with_sandbox_backend(
+            FakeRunner { requests: Arc::clone(&requests) },
+            backend,
+        );
+        let decision = SecurityPolicy::for_profile(SecurityProfile::Restricted)
+            .authorize(
+                ExternalOperation::CargoVerification,
+                ExecutionPermission::Granted,
+                &verified_backend_capabilities(),
+            )
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("Cargo.toml"),
+            "[package]\\nname = \\"sandbox-fixture\\"\\nversion = \\"0.1.0\\"\\nedition = \\"2021\\"\\n"
+        ).unwrap();
+        let request = ExecutionRequest::cargo(
+            ExternalOperation::CargoVerification, directory.path(), &["check"], 5, 1024,
+        ).unwrap();
+
+        assert_eq!(
+            broker.execute(&decision, request).unwrap_err(),
+            ExecutionError::SandboxCapabilitiesUnverified,
+        );
+        assert!(!executed.load(Ordering::SeqCst));
+        assert!(requests.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn broker_refuses_isolated_execution_without_a_backend() {
+        let broker = ExecutionBroker::with_runner(FakeRunner {
+            requests: Arc::new(Mutex::new(Vec::new())),
+        });
+        let decision = SecurityPolicy::for_profile(SecurityProfile::Restricted)
+            .authorize(
+                ExternalOperation::CargoVerification,
+                ExecutionPermission::Granted,
+                &verified_backend_capabilities(),
+            )
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("Cargo.toml"),
+            "[package]\\nname = \\"sandbox-fixture\\"\\nversion = \\"0.1.0\\"\\nedition = \\"2021\\"\\n"
+        ).unwrap();
+        let request = ExecutionRequest::cargo(
+            ExternalOperation::CargoVerification, directory.path(), &["check"], 5, 1024,
+        ).unwrap();
+
+        assert_eq!(broker.execute(&decision, request).unwrap_err(), ExecutionError::SandboxUnavailable);
     }
 
     #[test]
