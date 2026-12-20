@@ -10,7 +10,8 @@ use crate::{
     },
     rules::find_rule,
     rust,
-    security::{BackendCapabilities, ExecutionPermission, ExternalOperation, SecurityPolicy},
+    sandbox::{SandboxBackend, SandboxRequest, UnavailableSandboxBackend},
+    security::{ExecutionPermission, ExternalOperation, SecurityPolicy},
 };
 use serde::Deserialize;
 use std::{
@@ -242,15 +243,21 @@ impl LintEngine {
 
         if request.selection != Selection::Markdown {
             if config.rust.enabled {
+                let sandbox_request = SandboxRequest::new(
+                    request.security_policy.profile(),
+                    request.security_policy.requirements(),
+                    request.security_policy.resource_limits(),
+                );
+                let assessment = UnavailableSandboxBackend.assess(sandbox_request);
                 let dependency_decision = request.security_policy.authorize(
                     ExternalOperation::DependencyAcquisition,
                     request.execution_permission,
-                    &BackendCapabilities::none(),
+                    &assessment,
                 );
                 let execution_decision = request.security_policy.authorize(
                     ExternalOperation::CargoVerification,
                     request.execution_permission,
-                    &BackendCapabilities::none(),
+                    &assessment,
                 );
                 let broker = ExecutionBroker::system(&request.target);
                 analyzers.push(rust::analyze(

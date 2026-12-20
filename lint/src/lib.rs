@@ -9,6 +9,7 @@ mod model;
 mod rules;
 mod rust;
 mod security;
+mod sandbox;
 
 pub use engine::{LintEngine, LintRequest, Selection};
 pub use model::{
@@ -16,8 +17,9 @@ pub use model::{
     LintError, LintReport, ReportStatus, Severity, TextEdit,
 };
 pub use rules::{find_rule, rules, RuleInfo};
+pub use sandbox::{CapabilitySet, SandboxAssessment, SandboxRequest};
 pub use security::{
-    BackendCapabilities, Capability, EffectiveGuarantees, ExecutionDecision, ExecutionPermission,
+    Capability, EffectiveGuarantees, ExecutionDecision, ExecutionPermission,
     ExternalOperation, FilesystemScope, IsolationRequirements, NetworkPolicy, PolicyError,
     ResourceLimits, SecurityPolicy, SecurityProfile,
 };
