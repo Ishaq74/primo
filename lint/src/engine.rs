@@ -842,10 +842,17 @@ fn rollback_prepared_fixes(files: &mut [PreparedFix]) -> Vec<String> {
             file.replacement_installed = false;
         }
         if file.original_backed_up {
-            match fs::rename(&file.backup_path, &file.path) {
-                Ok(()) => file.original_backed_up = false,
+            match fs::hard_link(&file.backup_path, &file.path) {
+                Ok(()) => match fs::remove_file(&file.backup_path) {
+                    Ok(()) => file.original_backed_up = false,
+                    Err(error) => failures.push(format!(
+                        "restored {}, but cannot remove its recovery copy {}: {error}",
+                        file.path.display(),
+                        file.backup_path.display()
+                    )),
+                },
                 Err(error) => failures.push(format!(
-                    "cannot restore {} from {}: {error}",
+                    "cannot restore {} without replacing an existing destination: {error}; original remains at {}",
                     file.path.display(),
                     file.backup_path.display()
                 )),
@@ -990,8 +997,9 @@ where
         prepared[index].original_backed_up = true;
         after_backup(&path);
 
-        if let Err(error) = fs::rename(&temporary_path, &path) {
-            let restore_current = fs::rename(&backup_path, &path);
+        if let Err(error) = fs::hard_link(&temporary_path, &path) {
+            let restore_current = fs::hard_link(&backup_path, &path)
+                .and_then(|()| fs::remove_file(&backup_path));
             if restore_current.is_ok() {
                 prepared[index].original_backed_up = false;
             }
@@ -1001,14 +1009,14 @@ where
                 .err()
                 .map(|restore| {
                     format!(
-                        "; cannot restore {}: {restore}; original remains at {}",
+                        "; cannot restore {} without replacing an existing destination: {restore}; original remains at {}",
                         path.display(),
                         backup_path.display()
                     )
                 })
                 .unwrap_or_default();
             return Err(LintError::FixApplication(format!(
-                "cannot install replacement for {}: {error}{current_restore_message}{}",
+                "cannot install replacement for {} without replacing an existing destination: {error}{current_restore_message}{}",
                 path.display(),
                 format_rollback_failures(&rollback_failures)
             )));
@@ -1018,6 +1026,13 @@ where
 
     let mut cleanup_failures = Vec::new();
     for file in &mut prepared {
+        if let Err(error) = fs::remove_file(&file.temporary_path) {
+            cleanup_failures.push(format!(
+                "updated {}, but temporary file remains at {}: {error}",
+                file.path.display(),
+                file.temporary_path.display()
+            ));
+        }
         if let Err(error) = fs::remove_file(&file.backup_path) {
             cleanup_failures.push(format!(
                 "updated {}, but backup remains at {}: {error}",
