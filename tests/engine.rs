@@ -588,7 +588,6 @@ fn markdown_multiple_spaces_after_atx_marker_are_reported_and_fixed() {
     );
 }
 
-
 #[test]
 fn markdown_control_characters_do_not_panic_the_parser_or_shift_offsets() {
     let directory = tempfile::tempdir().unwrap();
