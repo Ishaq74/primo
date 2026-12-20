@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use crate::workspace::FileIdentity;
 use crate::{
     custom::{self, CustomRule},
     discovery::discover_files_in_workspace,
@@ -13,8 +15,6 @@ use crate::{
     security::{BackendCapabilities, ExecutionPermission, ExternalOperation, SecurityPolicy},
     workspace::Workspace,
 };
-#[cfg(unix)]
-use crate::workspace::FileIdentity;
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
