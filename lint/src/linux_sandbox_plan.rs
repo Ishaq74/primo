@@ -120,7 +120,7 @@ fn validate_source_directory(source: &Path) -> Result<PathBuf, MountPlanError> {
             Component::Normal(name) => {
                 current.push(name);
                 has_name = true;
-            },
+            }
             Component::CurDir | Component::ParentDir | Component::Prefix(_) => {
                 return Err(MountPlanError::InvalidSourcePath);
             }
