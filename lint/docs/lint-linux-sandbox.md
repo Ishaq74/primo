@@ -91,7 +91,27 @@ The initial Linux support gate is therefore deliberately strict:
 
 Until all eight gates are met, the backend reports the corresponding capability as unavailable and `restricted` remains unavailable. `strict` additionally requires a reviewed seccomp policy and its own conformance suite.
 
-## 5. Rust implementation boundaries
+## 5. Rust concepts and implementation boundaries
+
+The implementation will use a small number of Rust concepts deliberately:
+
+- **Traits and trait objects:** `SandboxBackend` is the platform boundary selected by `ExecutionBroker`. The broker depends on the contract, not on Bubblewrap or Linux syscall details. The concrete Linux implementation remains private to the crate.
+- **Ownership and RAII:** open directory descriptors, cgroup directories, temporary storage, and child-process handles must have explicit owners. A guard type should clean up these resources on normal return and error paths. Cleanup failure must be surfaced rather than silently treated as success.
+- **Borrowing:** a prepared execution plan borrows immutable request data while the broker owns the plan and the child lifecycle. No reference to mutable repository state should outlive the preparation phase.
+- **Error types:** setup errors must distinguish unsupported kernel capability, permission/delegation failure, invalid workspace input, resource setup failure, child spawn failure, cancellation, timeout, and cleanup failure. These distinctions are needed for accurate reports and tests.
+- **Unsafe FFI:** direct Linux syscalls, if needed, stay in the smallest Linux-only module. Every unsafe block documents the syscall contract, pointer/descriptor validity, ownership, and failure cleanup. Safe wrappers are preferred where they preserve the exact kernel behavior we need.
+
+### Intended file boundaries
+
+| File | Responsibility |
+|---|---|
+| `src/execution.rs` | Generic broker contract and platform-neutral process lifecycle; no Linux syscall policy |
+| `src/linux_sandbox.rs` | Linux backend, Bubblewrap command plan, cgroup v2 lifecycle, runtime capability probes |
+| `src/workspace.rs` (coordinated with #20) | Root-relative workspace handles and no-follow validation; do not duplicate this logic in the backend |
+| `tests/linux_sandbox.rs` | Linux-only adversarial integration tests; skip only with an explicit unsupported-host reason |
+| `docs/lint-linux-sandbox.md` | Supported kernel/runtime matrix, guarantees, limits, and operator requirements |
+
+No file is created merely to mirror a type. The workspace module is shared with the separate filesystem-hardening work and will be added only with that implementation. The Linux backend must not grow a second path-security implementation.
 
 The platform backend will implement the existing internal `SandboxBackend` trait. It must own setup, launch, wait, cancellation, teardown, and error mapping. The generic `ProcessRunner` must not launch Cargo outside the boundary.
 
