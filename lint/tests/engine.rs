@@ -651,14 +651,13 @@ fn markdown_parser_handles_the_first_fuzz_regression_without_panicking() {
         .is_none_or(|message| !message.contains("parser panicked")));
 }
 
-
 #[test]
 fn markdown_parser_handles_the_tight_paragraph_fuzz_regression() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("tight-paragraph-regression.md");
     let bytes = [
-        0x13, 0x2e, 0x2a, 0x0a, 0x01, 0x05, 0x5b, 0x5e, 0x27, 0x5d, 0x3a, 0x2a, 0x0a, 0x21,
-        0x0a, 0x3a, 0xe0,
+        0x13, 0x2e, 0x2a, 0x0a, 0x01, 0x05, 0x5b, 0x5e, 0x27, 0x5d, 0x3a, 0x2a, 0x0a, 0x21, 0x0a,
+        0x3a, 0xe0,
     ];
     let source = String::from_utf8_lossy(&bytes);
     fs::write(&path, source.as_bytes()).unwrap();
@@ -673,4 +672,68 @@ fn markdown_parser_handles_the_tight_paragraph_fuzz_regression() {
         .find(|analyzer| analyzer.analyzer == "markdown")
         .unwrap();
     assert_eq!(markdown.status, AnalyzerStatus::Completed);
+}
+
+
+#[test]
+fn markdown_trailing_spaces_preserve_hard_breaks_and_are_safely_fixed() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("trailing-spaces.md");
+    fs::write(&path, "# Title\n\none \nthree   \nhard break  \n").unwrap();
+
+    let report = LintEngine::new().run(LintRequest::new(&path)).unwrap();
+    assert_eq!(
+        report
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.rule_id == "MD009")
+            .count(),
+        2
+    );
+
+    let mut request = LintRequest::new(&path);
+    request.apply_fixes = true;
+    let fixed = LintEngine::new().run(request).unwrap();
+    assert_eq!(fixed.fixes_applied, 2);
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "# Title\n\none\nthree  \nhard break  \n"
+    );
+}
+
+#[test]
+fn markdown_tabs_are_reported_in_prose_but_ignored_in_fenced_code() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("tabs.md");
+    fs::write(
+        &path,
+        "# Title\n\nparagraph\twith tab\n\n```text\ninside\tthe fence\n```\n",
+    )
+    .unwrap();
+
+    let report = LintEngine::new().run(LintRequest::new(&path)).unwrap();
+    let findings = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.rule_id == "MD010")
+        .collect::<Vec<_>>();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].line, Some(3));
+}
+
+#[test]
+fn safe_fixes_are_committed_for_multiple_markdown_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let first = directory.path().join("first.md");
+    let second = directory.path().join("second.md");
+    fs::write(&first, "#First\n").unwrap();
+    fs::write(&second, "#Second\n").unwrap();
+
+    let mut request = LintRequest::new(directory.path());
+    request.apply_fixes = true;
+    let report = LintEngine::new().run(request).unwrap();
+
+    assert_eq!(report.fixes_applied, 2);
+    assert_eq!(fs::read_to_string(first).unwrap(), "# First\n");
+    assert_eq!(fs::read_to_string(second).unwrap(), "# Second\n");
 }

@@ -197,3 +197,30 @@ fn native_rust_analysis_respects_safety_comments_and_requires_safety_section() {
         .iter()
         .all(|diagnostic| diagnostic.rule_id != "PRIMO_RUST_UNSAFE"));
 }
+
+
+#[test]
+fn native_rust_analysis_flags_memory_safety_escape_hatches() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("memory-escape-hatches.rs");
+    fs::write(
+        &source,
+        "fn leak(value: String) { std::mem::forget(value); }\nunsafe fn convert(value: u32) -> f32 { std::mem::transmute(value) }\nunsafe fn empty_string() -> String { std::mem::zeroed() }\n",
+    )
+    .unwrap();
+
+    let mut request = LintRequest::new(&source);
+    request.selection = Selection::Rust;
+    let report = LintEngine::new().run(request).unwrap();
+
+    for rule in [
+        "PRIMO_RUST_MEM_FORGET",
+        "PRIMO_RUST_MEM_TRANSMUTE",
+        "PRIMO_RUST_MEM_ZEROED",
+    ] {
+        assert!(
+            report.diagnostics.iter().any(|diagnostic| diagnostic.rule_id == rule),
+            "missing native finding {rule}"
+        );
+    }
+}

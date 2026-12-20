@@ -17,7 +17,7 @@ Native Markdown rules and the additional Clippy policies enabled by Primo are li
 | clippy::dbg_macro | Clippy | Convention | Warning | Detect dbg!() debugging macros. |
 | RUSTC | Cargo | Defect | Error | Rust compiler diagnostic without an upstream code. |
 | RUSTFMT | rustfmt | Convention | Warning | Rust formatting check failed (only when Cargo execution is explicitly trusted). |
-| PRIMO_RUST_SYNTAX | Primo Rust | Defect | Error | Rust source cannot be parsed. |
+| PRIMO_RUST_MEM_FORGET | Primo Rust | Risk | Warning | Flag qualified `mem::forget` calls that suppress destructors. |\n| PRIMO_RUST_MEM_TRANSMUTE | Primo Rust | Risk | Warning | Flag qualified `mem::transmute` calls that bypass type checks. |\n| PRIMO_RUST_MEM_ZEROED | Primo Rust | Risk | Warning | Flag qualified `mem::zeroed` calls that may create invalid values. |\n| PRIMO_RUST_SYNTAX | Primo Rust | Defect | Error | Rust source cannot be parsed. |
 | PRIMO_RUST_UNWRAP | Primo Rust | Risk | Warning | An `unwrap()` call may panic. |
 | PRIMO_RUST_EXPECT | Primo Rust | Risk | Warning | An `expect()` call may panic. |
 | PRIMO_RUST_UNSAFE | Primo Rust | Risk | Warning | An unsafe block has no immediately preceding `SAFETY:` comment. |

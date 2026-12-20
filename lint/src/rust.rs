@@ -13,7 +13,7 @@ use std::{
 use syn::{
     spanned::Spanned,
     visit::{self, Visit},
-    ExprMethodCall, ExprUnsafe, ImplItemFn, ItemFn, Macro, Visibility,
+    ExprCall, ExprMethodCall, ExprPath, ExprUnsafe, ImplItemFn, ItemFn, Macro, Visibility,
 };
 
 pub fn analyze(
@@ -330,6 +330,44 @@ impl<'ast> Visit<'ast> for NativeRustVisitor<'_> {
             );
         }
         visit::visit_impl_item_fn(self, node);
+    }
+
+    fn visit_expr_call(&mut self, node: &'ast ExprCall) {
+        if let syn::Expr::Path(ExprPath { path, .. }) = &*node.func {
+            let segments = path
+                .segments
+                .iter()
+                .map(|segment| segment.ident.to_string())
+                .collect::<Vec<_>>();
+            let is_mem_path = (segments.len() == 2 && segments[0] == "mem")
+                || (segments.len() == 3
+                    && (segments[0] == "std" || segments[0] == "core")
+                    && segments[1] == "mem");
+            if is_mem_path {
+                match segments.last().map(String::as_str) {
+                    Some("forget") => self.push(
+                        node.span(),
+                        "PRIMO_RUST_MEM_FORGET",
+                        "mem::forget intentionally skips the value's destructor",
+                        "Verify that leaking the value and suppressing its destructor is required; prefer ordinary ownership when possible.",
+                    ),
+                    Some("transmute") => self.push(
+                        node.span(),
+                        "PRIMO_RUST_MEM_TRANSMUTE",
+                        "mem::transmute bypasses Rust's normal type-safety checks",
+                        "Prefer a safe conversion; if transmute is unavoidable, document the exact layout and validity invariants.",
+                    ),
+                    Some("zeroed") => self.push(
+                        node.span(),
+                        "PRIMO_RUST_MEM_ZEROED",
+                        "mem::zeroed may create an invalid value for the requested type",
+                        "Prefer Default or an explicit constructor; use zeroed only when every bit pattern is valid for the type.",
+                    ),
+                    _ => {}
+                }
+            }
+        }
+        visit::visit_expr_call(self, node);
     }
 
     fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {

@@ -13,6 +13,22 @@ pub struct RuleInfo {
 
 const RULES: &[RuleInfo] = &[
     RuleInfo {
+        id: "MD009",
+        analyzer: "markdown",
+        kind: FindingKind::Convention,
+        default_severity: Severity::Warning,
+        summary: "Unexpected trailing spaces must be removed.",
+        guidance: "Remove trailing whitespace; exactly two spaces may represent a hard line break.",
+    },
+    RuleInfo {
+        id: "MD010",
+        analyzer: "markdown",
+        kind: FindingKind::Convention,
+        default_severity: Severity::Warning,
+        summary: "Hard tab characters are not allowed in Markdown prose.",
+        guidance: "Use spaces instead of tabs outside code blocks.",
+    },
+    RuleInfo {
         id: "MD001",
         analyzer: "markdown",
         kind: FindingKind::Convention,
@@ -83,6 +99,30 @@ const RULES: &[RuleInfo] = &[
         default_severity: Severity::Warning,
         summary: "Local link targets and Markdown heading fragments must exist.",
         guidance: "Correct the relative path or fragment.",
+    },
+    RuleInfo {
+        id: "PRIMO_RUST_MEM_FORGET",
+        analyzer: "primo-rust",
+        kind: FindingKind::Risk,
+        default_severity: Severity::Warning,
+        summary: "mem::forget intentionally skips a value's destructor.",
+        guidance: "Verify that leaking the value and suppressing its destructor is required.",
+    },
+    RuleInfo {
+        id: "PRIMO_RUST_MEM_TRANSMUTE",
+        analyzer: "primo-rust",
+        kind: FindingKind::Risk,
+        default_severity: Severity::Warning,
+        summary: "mem::transmute bypasses Rust's normal type-safety checks.",
+        guidance: "Prefer a safe conversion; otherwise document layout and validity invariants.",
+    },
+    RuleInfo {
+        id: "PRIMO_RUST_MEM_ZEROED",
+        analyzer: "primo-rust",
+        kind: FindingKind::Risk,
+        default_severity: Severity::Warning,
+        summary: "mem::zeroed may create an invalid value for the requested type.",
+        guidance: "Prefer Default or an explicit constructor unless every bit pattern is valid.",
     },
     RuleInfo {
         id: "PRIMO_RUST_SYNTAX",

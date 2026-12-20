@@ -7,7 +7,7 @@ on:
     paths:
       - 'lint/fuzz/**'
       - 'lint/src/markdown.rs'
-      - 'lint/src/engine.rs'
+      - 'lint/src/engine.rs'\n      - 'lint/Cargo.toml'\n      - 'Cargo.lock'
       - '.github/workflows/fuzz.yml'
   workflow_dispatch:
   schedule:

@@ -13,8 +13,10 @@ use crate::{
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
-    fs,
+    fs::{self, OpenOptions},
+    io::Write,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -480,14 +482,234 @@ fn apply_safe_fixes(diagnostics: &[Diagnostic]) -> Result<usize, LintError> {
         staged.push((path, updated, edits.len()));
     }
 
-    let count = staged.iter().map(|(_, _, edits)| *edits).sum();
-    // All edits are validated and staged before the first write. Writes are per-file,
-    // not a cross-file transaction; a filesystem failure can leave earlier files updated.
-    for (path, content, _) in staged {
-        fs::write(&path, content).map_err(|error| {
-            LintError::FixApplication(format!("cannot write {}: {error}", path.display()))
-        })?;
+    commit_staged_fixes(staged)
+}
+
+struct PreparedFix {
+    path: PathBuf,
+    temporary_path: PathBuf,
+    backup_directory: PathBuf,
+    backup_path: PathBuf,
+    original_backed_up: bool,
+    replacement_installed: bool,
+}
+
+static FIX_PATH_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn unique_sidecar_name(path: &Path, purpose: &str) -> PathBuf {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let id = FIX_PATH_COUNTER.fetch_add(1, Ordering::Relaxed);
+    parent.join(format!(".{name}.primo-{purpose}-{}-{id}", std::process::id()))
+}
+
+fn create_temporary_file(
+    path: &Path,
+    content: &str,
+    permissions: fs::Permissions,
+) -> std::io::Result<PathBuf> {
+    for _ in 0..100 {
+        let candidate = unique_sidecar_name(path, "fix-tmp");
+        let mut file = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        let result = (|| {
+            file.write_all(content.as_bytes())?;
+            file.sync_all()?;
+            fs::set_permissions(&candidate, permissions)?;
+            Ok::<_, std::io::Error>(())
+        })();
+        if let Err(error) = result {
+            let _ = fs::remove_file(&candidate);
+            return Err(error);
+        }
+        return Ok(candidate);
     }
+    Err(std::io::Error::other("could not allocate a unique temporary file"))
+}
+
+fn create_backup_directory(path: &Path) -> std::io::Result<PathBuf> {
+    for _ in 0..100 {
+        let candidate = unique_sidecar_name(path, "fix-backup");
+        match fs::create_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::other("could not allocate a unique backup directory"))
+}
+
+fn cleanup_prepared_fixes(files: &[PreparedFix]) {
+    for file in files {
+        let _ = fs::remove_file(&file.temporary_path);
+        if fs::read_dir(&file.backup_directory)
+            .is_ok_and(|mut entries| entries.next().is_none())
+        {
+            let _ = fs::remove_dir(&file.backup_directory);
+        }
+    }
+}
+
+fn rollback_prepared_fixes(files: &mut [PreparedFix]) -> Vec<String> {
+    let mut failures = Vec::new();
+    for file in files.iter_mut().rev() {
+        if file.replacement_installed {
+            if let Err(error) = fs::remove_file(&file.path) {
+                failures.push(format!(
+                    "cannot remove replacement {}: {error}",
+                    file.path.display()
+                ));
+                continue;
+            }
+            file.replacement_installed = false;
+        }
+        if file.original_backed_up {
+            match fs::rename(&file.backup_path, &file.path) {
+                Ok(()) => file.original_backed_up = false,
+                Err(error) => failures.push(format!(
+                    "cannot restore {} from {}: {error}",
+                    file.path.display(),
+                    file.backup_path.display()
+                )),
+            }
+        }
+    }
+    failures
+}
+
+fn format_rollback_failures(failures: &[String]) -> String {
+    if failures.is_empty() {
+        String::new()
+    } else {
+        format!("; rollback incomplete: {}", failures.join("; "))
+    }
+}
+
+fn commit_staged_fixes(staged: Vec<(PathBuf, String, usize)>) -> Result<usize, LintError> {
+    let count = staged.iter().map(|(_, _, edits)| *edits).sum();
+    let mut prepared = Vec::with_capacity(staged.len());
+
+    for (path, content, _) in staged {
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                cleanup_prepared_fixes(&prepared);
+                return Err(LintError::FixApplication(format!(
+                    "cannot inspect {}: {error}",
+                    path.display()
+                )));
+            }
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            cleanup_prepared_fixes(&prepared);
+            return Err(LintError::FixApplication(format!(
+                "refusing to replace a non-regular file: {}",
+                path.display()
+            )));
+        }
+
+        let temporary_path = match create_temporary_file(&path, &content, metadata.permissions()) {
+            Ok(path) => path,
+            Err(error) => {
+                cleanup_prepared_fixes(&prepared);
+                return Err(LintError::FixApplication(format!(
+                    "cannot stage {}: {error}",
+                    path.display()
+                )));
+            }
+        };
+        let backup_directory = match create_backup_directory(&path) {
+            Ok(directory) => directory,
+            Err(error) => {
+                let _ = fs::remove_file(&temporary_path);
+                cleanup_prepared_fixes(&prepared);
+                return Err(LintError::FixApplication(format!(
+                    "cannot prepare rollback for {}: {error}",
+                    path.display()
+                )));
+            }
+        };
+        let backup_name = path.file_name().unwrap_or_default();
+        let backup_path = backup_directory.join(backup_name);
+        prepared.push(PreparedFix {
+            path,
+            temporary_path,
+            backup_directory,
+            backup_path,
+            original_backed_up: false,
+            replacement_installed: false,
+        });
+    }
+
+    for index in 0..prepared.len() {
+        let path = prepared[index].path.clone();
+        let temporary_path = prepared[index].temporary_path.clone();
+        let backup_path = prepared[index].backup_path.clone();
+
+        if let Err(error) = fs::rename(&path, &backup_path) {
+            let rollback_failures = rollback_prepared_fixes(&mut prepared[..index]);
+            cleanup_prepared_fixes(&prepared);
+            return Err(LintError::FixApplication(format!(
+                "cannot back up {}: {error}{}",
+                path.display(),
+                format_rollback_failures(&rollback_failures)
+            )));
+        }
+        prepared[index].original_backed_up = true;
+
+        if let Err(error) = fs::rename(&temporary_path, &path) {
+            let restore_current = fs::rename(&backup_path, &path);
+            if restore_current.is_ok() {
+                prepared[index].original_backed_up = false;
+            }
+            let rollback_failures = rollback_prepared_fixes(&mut prepared[..index]);
+            cleanup_prepared_fixes(&prepared);
+            let current_restore_message = restore_current
+                .err()
+                .map(|restore| format!("; cannot restore {}: {restore}", path.display()))
+                .unwrap_or_default();
+            return Err(LintError::FixApplication(format!(
+                "cannot install replacement for {}: {error}{current_restore_message}{}",
+                path.display(),
+                format_rollback_failures(&rollback_failures)
+            )));
+        }
+        prepared[index].replacement_installed = true;
+    }
+
+    let mut cleanup_failures = Vec::new();
+    for file in &mut prepared {
+        if let Err(error) = fs::remove_file(&file.backup_path) {
+            cleanup_failures.push(format!(
+                "updated {}, but backup remains at {}: {error}",
+                file.path.display(),
+                file.backup_path.display()
+            ));
+        } else {
+            file.original_backed_up = false;
+            if let Err(error) = fs::remove_dir(&file.backup_directory) {
+                cleanup_failures.push(format!(
+                    "updated {}, but cannot remove backup directory {}: {error}",
+                    file.path.display(),
+                    file.backup_directory.display()
+                ));
+            }
+        }
+    }
+    if !cleanup_failures.is_empty() {
+        return Err(LintError::FixApplication(cleanup_failures.join("; ")));
+    }
+
     Ok(count)
 }
 
@@ -540,5 +762,39 @@ mod tests {
             LintEngine::new().run(request),
             Err(LintError::InvalidOptions(_))
         ));
+    }
+}
+
+
+#[cfg(test)]
+mod fix_transaction_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn rollback_restores_original_file_after_replacement_installation() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("README.md");
+        let backup_directory = directory.path().join(".backup");
+        fs::create_dir(&backup_directory).unwrap();
+        let backup_path = backup_directory.join("README.md");
+        let temporary_path = directory.path().join(".temporary");
+
+        fs::write(&path, "updated").unwrap();
+        fs::write(&backup_path, "original").unwrap();
+
+        let mut prepared = [PreparedFix {
+            path: path.clone(),
+            temporary_path,
+            backup_directory: backup_directory.clone(),
+            backup_path,
+            original_backed_up: true,
+            replacement_installed: true,
+        }];
+
+        assert!(rollback_prepared_fixes(&mut prepared).is_empty());
+        assert_eq!(fs::read_to_string(path).unwrap(), "original");
+        cleanup_prepared_fixes(&prepared);
+        assert!(!backup_directory.exists());
     }
 }

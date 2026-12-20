@@ -221,10 +221,67 @@ pub fn analyze(path: &Path, source: &str, scan_root: &Path) -> MarkdownAnalysis 
             continue;
         }
 
-        // Indented code blocks are not prose and must not trigger heading rules.
+        // Indented code blocks are not prose and must not trigger text rules.
         if line.starts_with("    ") || line.starts_with('\t') {
             offset += line.len();
             continue;
+        }
+
+        let content = line.strip_suffix('\n').unwrap_or(line);
+        let content = content.strip_suffix('\r').unwrap_or(content);
+        let trailing_spaces = content.len() - content.trim_end_matches(' ').len();
+        if trailing_spaces == 1 || trailing_spaces > 2 {
+            push_limited_diagnostic(&mut diagnostics, &mut incomplete, || {
+                let preserved_spaces = if trailing_spaces > 2 { 2 } else { 0 };
+                let removed_spaces = trailing_spaces - preserved_spaces;
+                make_diagnostic(
+                    path,
+                    source,
+                    DiagnosticSpec {
+                        offset: offset + content.len() - trailing_spaces,
+                        rule_id: "MD009",
+                        kind: FindingKind::Convention,
+                        severity: Severity::Warning,
+                        message: "unexpected trailing spaces".to_owned(),
+                        help: Some(
+                            "Remove trailing whitespace; exactly two spaces may be used for a Markdown hard line break."
+                                .to_owned(),
+                        ),
+                        fix: Some(Fix {
+                            title: "Normalize trailing spaces".to_owned(),
+                            safety: FixSafety::SafeAutomatic,
+                            path: path.to_path_buf(),
+                            source_fingerprint: fingerprint.clone(),
+                            edits: vec![TextEdit {
+                                start: offset + content.len() - trailing_spaces,
+                                end: offset + content.len() - preserved_spaces,
+                                expected: " ".repeat(removed_spaces),
+                                replacement: String::new(),
+                            }],
+                        }),
+                    },
+                )
+            });
+        }
+
+        for (column_offset, character) in content.char_indices() {
+            if character == '\t' {
+                push_limited_diagnostic(&mut diagnostics, &mut incomplete, || {
+                    make_diagnostic(
+                        path,
+                        source,
+                        DiagnosticSpec {
+                            offset: offset + column_offset,
+                            rule_id: "MD010",
+                            kind: FindingKind::Convention,
+                            severity: Severity::Warning,
+                            message: "hard tab character found outside a code block".to_owned(),
+                            help: Some("Use spaces instead of tab characters in Markdown prose.".to_owned()),
+                            fix: None,
+                        },
+                    )
+                });
+            }
         }
 
         let hash_count = trimmed

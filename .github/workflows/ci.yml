@@ -50,3 +50,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run reproducible scale benchmark
         run: cargo bench --locked --package primo-lint --bench lint_scale
+
+
+  license-audit:
+    name: Third-party license audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --locked
+      - name: Audit resolved dependency licenses
+        run: cargo deny check licenses
+        working-directory: lint
