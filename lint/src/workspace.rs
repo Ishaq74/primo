@@ -701,28 +701,28 @@ impl Workspace {
         let latest = match Self::open_unix_child(&directory, file_name, false) {
             Ok(file) => file,
             Err(error) => {
-                let _ = unlinkat_name(&directory, &temporary_name);
+                let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
                 return Err(error);
             }
         };
         let latest_metadata = match latest.metadata() {
             Ok(metadata) => metadata,
             Err(error) => {
-                let _ = unlinkat_name(&directory, &temporary_name);
+                let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
                 return Err(error);
             }
         };
         let latest_content = match read_open_file(latest) {
             Ok(content) => content,
             Err(error) => {
-                let _ = unlinkat_name(&directory, &temporary_name);
+                let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
                 return Err(error);
             }
         };
         if FileIdentity::from_metadata(&latest_metadata) != original_identity
             || latest_content != expected_content
         {
-            let _ = unlinkat_name(&directory, &temporary_name);
+            let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "source was replaced or edited during fix preparation",
@@ -732,7 +732,7 @@ impl Workspace {
         let replacement_metadata = match temporary.metadata() {
             Ok(metadata) => metadata,
             Err(error) => {
-                let _ = unlinkat_name(&directory, &temporary_name);
+                let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
                 return Err(error);
             }
         };
@@ -767,7 +767,7 @@ impl Workspace {
         };
         if rename_result < 0 {
             let error = io::Error::last_os_error();
-            let _ = unlinkat_name(&directory, &temporary_name);
+            let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
             return Err(error);
         }
 
@@ -927,20 +927,6 @@ fn unlinkat_if_same_file(
     // SAFETY: the name was just opened without following symlinks and matched
     // the still-open temporary file's identity; unlinkat removes only that
     // directory entry and never follows a link.
-    let result = unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) };
-    if result < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(unix)]
-fn unlinkat_name(directory: &File, name: &std::ffi::CStr) -> io::Result<()> {
-    use std::os::fd::AsRawFd;
-
-    // SAFETY: directory is a live directory descriptor and name is a
-    // NUL-terminated single path component.
     let result = unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) };
     if result < 0 {
         Err(io::Error::last_os_error())
