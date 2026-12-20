@@ -784,7 +784,9 @@ mod entry_metadata_tests {
 
         assert!(workspace.is_dir(&root.path().join("real-dir")).unwrap());
         assert!(!workspace.exists(&root.path().join("linked.md")).unwrap());
-        assert!(workspace.is_symlink(&root.path().join("linked.md")).unwrap());
+        assert!(workspace
+            .is_symlink(&root.path().join("linked.md"))
+            .unwrap());
         assert!(!workspace.is_dir(&root.path().join("linked-dir")).unwrap());
     }
 }
