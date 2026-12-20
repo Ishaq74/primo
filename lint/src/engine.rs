@@ -195,7 +195,7 @@ impl LintEngine {
                 'markdown_files: for path in &markdown_files {
                     match workspace.read_to_string(path) {
                         Ok(source) => {
-                            let analysis = markdown::analyze(path, &source, &scan_root, &workspace);
+                            let analysis = markdown::analyze(path, &source, &workspace);
                             for diagnostic in analysis.diagnostics {
                                 if diagnostics.len() == MAX_DIAGNOSTICS_PER_ANALYZER {
                                     incomplete.push(format!(
