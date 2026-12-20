@@ -567,7 +567,7 @@ impl Workspace {
                 fd::{AsRawFd, FromRawFd, OwnedFd},
                 unix::{
                     ffi::OsStrExt,
-                    fs::{MetadataExt, PermissionsExt},
+                    fs::MetadataExt,
                 },
             },
         };
