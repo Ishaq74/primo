@@ -146,7 +146,7 @@ impl BackendCapabilities {
     /// Used only by policy unit tests; production backends must provide evidence
     /// through the SandboxBackend contract.
     #[cfg(test)]
-    const fn verified(
+    fn verified(
         network: bool,
         filesystem: bool,
         process_tree: bool,
