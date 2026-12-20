@@ -742,8 +742,20 @@ impl Workspace {
             std::ffi::OsStr::from_bytes(temporary_name.as_bytes()),
             false,
         )?;
-        let named_temporary_metadata = named_temporary.metadata()?;
-        let named_temporary_content = read_open_file(named_temporary)?;
+        let named_temporary_metadata = match named_temporary.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
+                return Err(error);
+            }
+        };
+        let named_temporary_content = match read_open_file(named_temporary) {
+            Ok(content) => content,
+            Err(error) => {
+                let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
+                return Err(error);
+            }
+        };
         if FileIdentity::from_metadata(&named_temporary_metadata) != replacement_identity
             || named_temporary_content != replacement
         {
