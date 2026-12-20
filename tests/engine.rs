@@ -587,3 +587,38 @@ fn markdown_multiple_spaces_after_atx_marker_are_reported_and_fixed() {
         "# Double space\n\n```md\n#  inside fence\n```\n"
     );
 }
+
+
+#[test]
+fn markdown_control_characters_do_not_panic_the_parser_or_shift_offsets() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("control-characters.md");
+    let mut bytes = vec![
+        0x20, 0x20, 0x20, 0x20, 0x20, 0x2b, 0x5b, 0x5e, 0x7d, 0x0d, 0x7d, 0x0d,
+        0x05, 0x0d, 0x05, 0x0d, 0xb6, 0x20, 0x0a, 0x5b, 0x5e, 0x5e, 0x20, 0x5d,
+        0x3a, 0x00, 0x00, 0x0d, 0x05, 0x0d, 0x05, 0x0d, 0xb6, 0x20, 0x0a,
+    ];
+    bytes.extend_from_slice(b"\n# Stable heading\n");
+    let source = String::from_utf8_lossy(&bytes).into_owned();
+    fs::write(&path, source).unwrap();
+
+    let mut request = LintRequest::new(&path);
+    request.selection = Selection::Markdown;
+    let report = LintEngine::new().run(request).unwrap();
+
+    let markdown = report
+        .analyzers
+        .iter()
+        .find(|analyzer| analyzer.analyzer == "markdown")
+        .unwrap();
+    assert_eq!(markdown.status, AnalyzerStatus::Completed);
+    assert!(report.diagnostics.iter().any(|diagnostic| {
+        diagnostic.rule_id == "MD001"
+            || diagnostic.rule_id == "MD022"
+            || diagnostic.rule_id == "MD047"
+    }));
+    assert!(report.diagnostics.iter().all(|diagnostic| {
+        diagnostic.line.is_none_or(|line| line > 0)
+            && diagnostic.column.is_none_or(|column| column > 0)
+    }));
+}

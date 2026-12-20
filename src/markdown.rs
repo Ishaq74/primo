@@ -4,6 +4,7 @@ use crate::model::{
 };
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashSet},
     fs,
     path::{Path, PathBuf},
@@ -413,9 +414,33 @@ pub fn analyze(path: &Path, source: &str, scan_root: &Path) -> MarkdownAnalysis 
     }
 }
 
+fn parser_safe_source(source: &str) -> Cow<'_, str> {
+    let has_unsupported_controls = source.bytes().any(|byte| {
+        matches!(byte, 0x00..=0x08 | 0x0B..=0x0C | 0x0E..=0x1F | 0x7F)
+    });
+    if !has_unsupported_controls {
+        return Cow::Borrowed(source);
+    }
+
+    // Replace C0/DEL controls with one-byte spaces before parsing. Keeping
+    // every replacement one byte preserves pulldown-cmark's source offsets,
+    // which are later used against the original source for diagnostics/fixes.
+    let mut sanitized = String::with_capacity(source.len());
+    for character in source.chars() {
+        let code = character as u32;
+        if matches!(code, 0x00..=0x08 | 0x0B..=0x0C | 0x0E..=0x1F | 0x7F) {
+            sanitized.push(' ');
+        } else {
+            sanitized.push(character);
+        }
+    }
+    Cow::Owned(sanitized)
+}
+
 fn parse_structure(source: &str) -> Structure {
     let mut structure = Structure::default();
-    let parser = Parser::new_ext(source, Options::all()).into_offset_iter();
+    let parser_source = parser_safe_source(source);
+    let parser = Parser::new_ext(parser_source.as_ref(), Options::all()).into_offset_iter();
     let mut heading: Option<Heading> = None;
     let mut image: Option<Image> = None;
     let mut fenced_code_start = None;

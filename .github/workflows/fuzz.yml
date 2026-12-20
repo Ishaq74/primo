@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - 'fuzz/**'
+      - 'src/markdown.rs'
+      - 'src/engine.rs'
       - '.github/workflows/fuzz.yml'
   workflow_dispatch:
   schedule:
