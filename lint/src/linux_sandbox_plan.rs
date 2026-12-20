@@ -291,8 +291,18 @@ mod tests {
         .unwrap();
 
         assert_eq!(plan.mounts().len(), 2);
-        assert_eq!(plan.mounts()[0].access(), MountAccess::ReadOnly);
-        assert_eq!(plan.mounts()[1].access(), MountAccess::ReadWrite);
+        let workspace_mount = plan
+            .mounts()
+            .iter()
+            .find(|mount| mount.destination() == Path::new("/workspace"))
+            .unwrap();
+        let target_mount = plan
+            .mounts()
+            .iter()
+            .find(|mount| mount.destination() == Path::new("/build-target"))
+            .unwrap();
+        assert_eq!(workspace_mount.access(), MountAccess::ReadOnly);
+        assert_eq!(target_mount.access(), MountAccess::ReadWrite);
         assert!(!plan.is_empty());
     }
 }
