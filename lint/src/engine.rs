@@ -770,7 +770,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod fix_transaction_tests {
     use super::*;
