@@ -140,7 +140,16 @@ impl SandboxAssessment {
     /// A capability cannot be activated unless available, or verified unless
     /// activated.
     pub const fn is_consistent(self) -> bool {
-        self.verified.is_subset_of(self.activated)
+        let backend_capability_available = self.available.network_isolation
+            || self.available.filesystem_isolation
+            || self.available.process_tree_containment
+            || self.available.resource_limits
+            || self.available.privilege_reduction
+            || self.available.syscall_filter
+            || self.available.verified_backend;
+        (!backend_capability_available || self.backend_id.is_some())
+            && (!self.verified.verified_backend || self.backend_id.is_some())
+            && self.verified.is_subset_of(self.activated)
             && self.activated.is_subset_of(self.available)
     }
 
@@ -308,6 +317,21 @@ mod tests {
         assert_eq!(assessment.available(), assessment.activated());
         assert_eq!(assessment.activated(), assessment.verified());
         assert!(assessment.is_consistent());
+    }
+
+    #[test]
+    fn os_capabilities_require_a_backend_identity() {
+        let policy = SecurityPolicy::for_profile(SecurityProfile::Restricted);
+        let capabilities = CapabilitySet::for_requirements(policy.requirements());
+        let assessment = SandboxAssessment::from_backend(
+            None,
+            policy.requirements(),
+            capabilities,
+            capabilities,
+            capabilities,
+        );
+
+        assert!(!assessment.is_consistent());
     }
 
     #[test]
