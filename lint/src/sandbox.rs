@@ -58,11 +58,18 @@ impl CapabilitySet {
         }
     }
 
-    fn satisfies(self, requirements: IsolationRequirements) -> bool {
-        requirements
-            .required_capabilities()
-            .into_iter()
-            .all(|capability| self.has(capability))
+    #[cfg(test)]
+    pub(crate) const fn from_mask(mask: u16) -> Self {
+        Self {
+            network_isolation: mask & 1 != 0,
+            filesystem_isolation: mask & 2 != 0,
+            process_tree_containment: mask & 4 != 0,
+            resource_limits: mask & 8 != 0,
+            environment_control: mask & 16 != 0,
+            privilege_reduction: mask & 32 != 0,
+            syscall_filter: mask & 64 != 0,
+            verified_backend: mask & 128 != 0,
+        }
     }
 
     #[cfg(test)]
@@ -276,6 +283,37 @@ mod tests {
             SandboxAssessment::for_test(requirements, available, activated, verified);
 
         assert!(!assessment.is_consistent());
+    }
+
+    struct VerifiedFakeBackend;
+
+    impl SandboxBackend for VerifiedFakeBackend {
+        fn assess(&self, request: SandboxRequest) -> SandboxAssessment {
+            let verified = CapabilitySet::for_requirements(request.requirements());
+            SandboxAssessment::from_backend(
+                "fake-verified",
+                request.requirements(),
+                verified,
+                verified,
+                verified,
+            )
+        }
+    }
+
+    #[test]
+    fn backend_assessment_records_all_four_stages() {
+        let policy = SecurityPolicy::for_profile(SecurityProfile::Restricted);
+        let request = SandboxRequest::new(
+            SecurityProfile::Restricted,
+            policy.requirements(),
+            ResourceLimits::default(),
+        );
+        let assessment = VerifiedFakeBackend.assess(request);
+
+        assert_eq!(assessment.backend_id(), Some("fake-verified"));
+        assert_eq!(assessment.available(), assessment.activated());
+        assert_eq!(assessment.activated(), assessment.verified());
+        assert!(assessment.is_consistent());
     }
 
     #[test]
