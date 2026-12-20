@@ -110,6 +110,19 @@ pub struct EffectiveGuarantees {
 }
 
 impl EffectiveGuarantees {
+    pub(crate) const fn has(self, capability: Capability) -> bool {
+        match capability {
+            Capability::NetworkIsolation => self.network,
+            Capability::FilesystemIsolation => self.filesystem,
+            Capability::ProcessTreeIsolation => self.process_tree,
+            Capability::ResourceLimits => self.resources,
+            Capability::EnvironmentControl => self.environment_control,
+            Capability::PrivilegeReduction => self.privilege_reduction,
+            Capability::SyscallFilter => self.syscall_filter,
+            Capability::VerifiedBackend => self.verified_backend,
+        }
+    }
+
     pub const fn network_isolated(self) -> bool { self.network }
     pub const fn filesystem_isolated(self) -> bool { self.filesystem }
     pub const fn process_tree_isolated(self) -> bool { self.process_tree }
@@ -408,6 +421,18 @@ impl ExecutionDecision {
     pub const fn resource_limits(self) -> ResourceLimits { self.limits }
     pub const fn backend_id(self) -> Option<&'static str> { self.backend_id }
     pub const fn guarantees(self) -> EffectiveGuarantees { self.guarantees }
+
+    pub(crate) fn has_required_guarantees(self) -> bool {
+        let policy = SecurityPolicy::for_profile(self.profile)
+            .with_network_policy(self.network)
+            .with_filesystem_scope(self.filesystem)
+            .with_resource_limits(self.limits);
+        policy
+            .requirements()
+            .required_capabilities()
+            .into_iter()
+            .all(|capability| self.guarantees.has(capability))
+    }
 }
 
 #[cfg(test)]
