@@ -11,6 +11,10 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -36,10 +40,14 @@ enum EnvironmentPolicy {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct CancellationToken(Arc<AtomicBool>);
+pub struct CancellationToken(Arc<AtomicBool>);
 
 impl CancellationToken {
-    pub(crate) fn cancel(&self) {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
         self.0.store(true, Ordering::SeqCst);
     }
 
@@ -247,6 +255,7 @@ impl ProcessRunner for SystemProcessRunner {
         let stderr_reader = thread::spawn(move || read_bounded(stderr, stderr_limit));
         let started = Instant::now();
         let mut timed_out = false;
+        let mut cancelled = false;
 
         let status = loop {
             match child.try_wait() {
@@ -262,12 +271,11 @@ impl ProcessRunner for SystemProcessRunner {
                 }
             }
             if request.cancellation.is_cancelled() {
+                cancelled = true;
                 terminate_process_tree(&mut child);
-                let _ = child.wait();
-                timed_out = false;
-                break child.try_wait().ok().flatten().ok_or_else(|| ExecutionError::Io {
+                break child.wait().map_err(|error| ExecutionError::Io {
                     stage: "waiting for cancelled external process",
-                    message: "process status was unavailable after termination".to_owned(),
+                    message: error.to_string(),
                 })?;
             }
             if started.elapsed() >= request.timeout {
@@ -296,7 +304,7 @@ impl ProcessRunner for SystemProcessRunner {
                 message: error.to_string(),
             })?;
 
-        if request.cancellation.is_cancelled() {
+        if cancelled {
             return Err(ExecutionError::Cancelled);
         }
         if timed_out {
@@ -396,6 +404,25 @@ mod tests {
                 stderr_truncated: false,
             })
         }
+    }
+
+
+    #[test]
+    fn cancelled_request_is_rejected_before_process_creation() {
+        let token = CancellationToken::new();
+        token.cancel();
+        let decision = SecurityPolicy::for_profile(SecurityProfile::Local)
+            .with_network_policy(crate::security::NetworkPolicy::Allow)
+            .authorize(
+                ExternalOperation::CargoVerification,
+                ExecutionPermission::Granted,
+                &BackendCapabilities::none(),
+            )
+            .unwrap();
+        let request = ExecutionRequest::cargo(Path::new("."), &["check"], 1, 128)
+            .with_cancellation(token);
+        let result = ExecutionBroker::system().execute(&decision, request);
+        assert_eq!(result.unwrap_err(), ExecutionError::Cancelled);
     }
 
     #[test]

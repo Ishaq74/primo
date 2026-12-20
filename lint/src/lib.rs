@@ -2,6 +2,7 @@ mod custom;
 mod discovery;
 mod engine;
 mod execution;
+pub use execution::CancellationToken;
 mod limits;
 mod markdown;
 mod model;

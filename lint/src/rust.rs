@@ -1,6 +1,6 @@
 use crate::limits::{MAX_DIAGNOSTICS_PER_ANALYZER, MAX_SOURCE_FILE_BYTES};
 use crate::model::{AnalyzerResult, AnalyzerStatus, Diagnostic, FindingKind, Severity};
-use crate::execution::{ExecutionBroker, ExecutionError, ExecutionOutput, ExecutionRequest};
+use crate::execution::{CancellationToken, ExecutionBroker, ExecutionError, ExecutionOutput, ExecutionRequest};
 use crate::security::{ExecutionDecision, PolicyError};
 use serde_json::Value;
 use std::{
@@ -19,6 +19,7 @@ pub fn analyze(
     files: &[PathBuf],
     target: &Path,
     broker: &ExecutionBroker,
+    cancellation: CancellationToken,
     execution_decision: Result<ExecutionDecision, PolicyError>,
     timeout_seconds: u64,
 ) -> AnalyzerResult {
@@ -93,7 +94,7 @@ pub fn analyze(
     let mut failed_roots = 0_usize;
 
     for root in roots {
-        let result = analyze_root(root.clone(), timeout_seconds, &decision, broker);
+        let result = analyze_root(root.clone(), timeout_seconds, &decision, broker, &cancellation);
         diagnostics.extend(result.diagnostics);
         match result.status {
             AnalyzerStatus::Completed => completed_roots += 1,
@@ -426,6 +427,7 @@ fn analyze_root(
     timeout_seconds: u64,
     decision: &ExecutionDecision,
     broker: &ExecutionBroker,
+    cancellation: &CancellationToken,
 ) -> AnalyzerResult {
     let mut diagnostics = Vec::new();
     let mut failures = Vec::new();
@@ -436,6 +438,7 @@ fn analyze_root(
         &["check", "--locked", "--message-format=json"],
         decision,
         broker,
+        cancellation,
         timeout_seconds,
     ) {
         Ok(output) => {
@@ -475,6 +478,9 @@ fn analyze_root(
             "-W",
             "clippy::dbg_macro",
         ],
+        decision,
+        broker,
+        cancellation,
         timeout_seconds,
     ) {
         Ok(output) => {
@@ -507,7 +513,14 @@ fn analyze_root(
         Err(error) => failures.push(format!("could not start Clippy: {error}")),
     }
 
-    match run_cargo(&root, &["fmt", "--all", "--", "--check"], decision, broker, timeout_seconds) {
+    match run_cargo(
+        &root,
+        &["fmt", "--all", "--", "--check"],
+        decision,
+        broker,
+        cancellation,
+        timeout_seconds,
+    ) {
         Ok(output) => {
             let combined = format!(
                 "{}{}",
@@ -580,6 +593,7 @@ fn run_cargo(
     arguments: &[&str],
     decision: &ExecutionDecision,
     broker: &ExecutionBroker,
+    cancellation: &CancellationToken,
     timeout_seconds: u64,
 ) -> Result<ExecutionOutput, ExecutionError> {
     let request = ExecutionRequest::cargo(
@@ -587,7 +601,8 @@ fn run_cargo(
         arguments,
         timeout_seconds,
         decision.resource_limits().max_output_bytes,
-    );
+    )
+    .with_cancellation(cancellation.clone());
     broker.execute(decision, request)
 }
 
