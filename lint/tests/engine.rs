@@ -510,7 +510,7 @@ fn markdown_links_cannot_escape_through_symlinks() {
     let report = LintEngine::new().run(LintRequest::new(&root)).unwrap();
 
     assert!(report.diagnostics.iter().any(|diagnostic| {
-        diagnostic.rule_id == "MD051" && diagnostic.message.contains("escapes the analysis root")
+        diagnostic.rule_id == "MD051" && diagnostic.message.contains("symbolic link")
     }));
 }
 
@@ -760,4 +760,28 @@ fn repository_configuration_cannot_set_execution_policy_or_raise_time_limits() {
             "configuration was not rejected: {hostile_config}"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn project_configuration_does_not_follow_symlinked_directories() {
+    use std::os::unix::fs::symlink;
+
+    let directory = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(
+        outside.path().join("lint.toml"),
+        "[rules]\ndisable = [\"MD001\"]\n",
+    )
+    .unwrap();
+    symlink(outside.path(), directory.path().join(".primo")).unwrap();
+    fs::write(directory.path().join("guide.md"), "# Heading\n").unwrap();
+
+    let error = LintEngine::new()
+        .run(LintRequest::new(directory.path()))
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        primo_lint::LintError::InvalidConfiguration { .. }
+    ));
 }

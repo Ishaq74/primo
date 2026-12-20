@@ -262,11 +262,19 @@ The direct dependencies are intentionally limited to libraries that provide a ca
 | `proc-macro2` | Runtime | Source span locations used to report native Rust line and column positions. | MIT OR Apache-2.0 |
 | `toml` | Runtime | Strict TOML configuration decoding. | MIT OR Apache-2.0 |
 | `similar` | Runtime | Unified diff rendering only; it is not part of fix validation. | Apache-2.0 OR MIT |
-| `libc` | Unix only | Process-group setup and termination for bounded Cargo subprocess execution. | MIT OR Apache-2.0 |
+| `libc` | Unix only | Root-relative `openat` file access without following symlinks, plus process-group setup and termination for bounded Cargo subprocess execution. | MIT OR Apache-2.0 |
 | `tempfile` | Runtime and tests | Private per-run Cargo home/target directories plus isolated filesystem fixtures. | MIT OR Apache-2.0 |
 
 Cargo.lock also records transitive dependencies and checksums. The table above inventories direct dependencies, not every transitive crate. Before publishing a binary or redistributing a bundled dependency set, generate and review a complete license inventory from the resolved lockfile rather than treating this direct-dependency table as a complete third-party notices file. No dependency is installed at runtime by Primo.
 
+
+## Workspace file access
+
+The Markdown, native Rust, and custom-rule source readers, Markdown fragment checks, Cargo manifest/lockfile discovery, and functional `.primo/lint.toml` configuration reads use an opened `Workspace` root rather than trusting path strings at read time. On Linux and macOS, Primo opens the root component by component from `/`, retains its directory descriptor, and resolves each source component with `openat`, `O_NOFOLLOW`, and `O_DIRECTORY` for intermediate directories. Directory enumeration uses `fdopendir` on a fresh directory handle. Entries are classified with `fstatat(AT_SYMLINK_NOFOLLOW)`; directories are then opened relative to their parent handle, while regular files are opened through the workspace root only when their contents are read. A symlink substituted after enumeration is therefore not followed. Entry collection is bounded by the existing 100,000-entry ceiling. The final descriptor must refer to a regular file. FIFOs are opened non-blocking and rejected before any read. Reads are bounded to 32 MiB plus one byte so an oversized file is rejected without loading it in full.
+
+This protects source reads and directory traversal against symlink traversal and path replacement after the root handle is established on Linux and macOS. Windows still uses the portable path-based discovery and read fallback; it does not yet resist reparse-point races and cannot satisfy a confined profile. Metadata lookups and FixEngine writes also remain separate work. A hard link reachable inside the workspace refers to the same inode as its other names and is not classified as an escape by this layer.
+
+On Windows, the current portable implementation rejects observed symlinks and checks the canonical destination, but it does not yet use native handles to prevent reparse-point races. It is not a security boundary and cannot satisfy a confined profile. No platform is considered sandbox-conformant on the strength of this reader alone.
 
 ## Resource limits
 
@@ -294,7 +302,6 @@ Warnings do not block by default. Use `--deny warnings` in CI when warnings must
 ## Fuzz testing
 
 The public Markdown and Rust analysis paths have dedicated libFuzzer targets. If the third-party Markdown parser panics on malformed input, Primo contains the panic at the parser boundary and marks that file's Markdown analysis as partial rather than terminating the process. See [the fuzzing guide](lint-fuzzing.md) for local commands, corpus handling, and the bounded weekly CI campaign.
-
 
 ## Security profiles and sandbox support
 

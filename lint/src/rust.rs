@@ -4,10 +4,10 @@ use crate::execution::{
 use crate::limits::{MAX_DIAGNOSTICS_PER_ANALYZER, MAX_SOURCE_FILE_BYTES};
 use crate::model::{AnalyzerResult, AnalyzerStatus, Diagnostic, FindingKind, Severity};
 use crate::security::{ExecutionDecision, ExternalOperation, PolicyError};
+use crate::workspace::Workspace;
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
-    fs,
     path::{Path, PathBuf},
 };
 use syn::{
@@ -18,7 +18,7 @@ use syn::{
 
 pub fn analyze(
     files: &[PathBuf],
-    target: &Path,
+    workspace: &Workspace,
     broker: &ExecutionBroker,
     cancellation: CancellationToken,
     dependency_decision: Result<ExecutionDecision, PolicyError>,
@@ -37,14 +37,14 @@ pub fn analyze(
     // Prefer the manifest enclosing the requested target. When a project root
     // contains several independent Cargo projects but has no manifest itself,
     // analyze each nearest manifest represented by the discovered Rust files.
-    let (mut diagnostics, native_failures) = analyze_native(files);
+    let (mut diagnostics, native_failures) = analyze_native(files, workspace);
     let mut roots = BTreeSet::new();
     let mut files_without_manifest = 0_usize;
-    if let Some(root) = cargo_root(target) {
+    if let Some(root) = cargo_root(workspace.root_path(), workspace) {
         roots.insert(root);
     } else {
         for file in files {
-            if let Some(root) = cargo_root(file) {
+            if let Some(root) = cargo_root(file, workspace) {
                 roots.insert(root);
             } else {
                 files_without_manifest += 1;
@@ -119,6 +119,7 @@ pub fn analyze(
             &decision,
             broker,
             &cancellation,
+            workspace,
         );
         diagnostics.extend(result.diagnostics);
         match result.status {
@@ -192,7 +193,7 @@ pub fn analyze(
     }
 }
 
-fn analyze_native(files: &[PathBuf]) -> (Vec<Diagnostic>, Vec<String>) {
+fn analyze_native(files: &[PathBuf], workspace: &Workspace) -> (Vec<Diagnostic>, Vec<String>) {
     let mut diagnostics = Vec::new();
     let mut failures = Vec::new();
 
@@ -203,16 +204,19 @@ fn analyze_native(files: &[PathBuf]) -> (Vec<Diagnostic>, Vec<String>) {
             ));
             break;
         }
-        if fs::metadata(path).is_ok_and(|metadata| metadata.len() > MAX_SOURCE_FILE_BYTES) {
-            failures.push(format!(
-                "Rust file exceeds the {} MiB native analysis limit: {}",
-                MAX_SOURCE_FILE_BYTES / (1024 * 1024),
-                path.display()
-            ));
-            continue;
-        }
-        let source = match fs::read_to_string(path) {
+        let source = match workspace.read_to_string(path) {
             Ok(source) => source,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::InvalidData
+                    && error.to_string().contains("analysis limit") =>
+            {
+                failures.push(format!(
+                    "Rust file exceeds the {} MiB native analysis limit: {}",
+                    MAX_SOURCE_FILE_BYTES / (1024 * 1024),
+                    path.display()
+                ));
+                continue;
+            }
             Err(error) => {
                 failures.push(format!(
                     "native Rust analyzer could not read {}: {error}",
@@ -447,12 +451,13 @@ impl<'ast> Visit<'ast> for NativeRustVisitor<'_> {
     }
 }
 
-fn has_cargo_lockfile(root: &Path) -> bool {
-    if root.join("Cargo.lock").is_file() {
+fn has_cargo_lockfile(root: &Path, workspace: &Workspace) -> bool {
+    if workspace.read_to_string(&root.join("Cargo.lock")).is_ok() {
         return true;
     }
 
-    let manifest = fs::read_to_string(root.join("Cargo.toml"))
+    let manifest = workspace
+        .read_to_string(&root.join("Cargo.toml"))
         .ok()
         .and_then(|content| toml::from_str::<toml::Value>(&content).ok());
 
@@ -462,20 +467,24 @@ fn has_cargo_lockfile(root: &Path) -> bool {
         .and_then(|value| value.get("workspace"))
         .and_then(toml::Value::as_str)
     {
-        return root.join(workspace_path).join("Cargo.lock").is_file();
+        return workspace
+            .read_to_string(&root.join(workspace_path).join("Cargo.lock"))
+            .is_ok();
     }
 
     for ancestor in root.ancestors().skip(1) {
-        let ancestor_manifest = ancestor.join("Cargo.toml");
-        if !ancestor_manifest.is_file() {
-            continue;
+        if !ancestor.starts_with(workspace.root_path()) {
+            break;
         }
-        let is_workspace = fs::read_to_string(ancestor_manifest)
+        let is_workspace = workspace
+            .read_to_string(&ancestor.join("Cargo.toml"))
             .ok()
             .and_then(|content| toml::from_str::<toml::Value>(&content).ok())
             .is_some_and(|value| value.get("workspace").is_some());
         if is_workspace {
-            return ancestor.join("Cargo.lock").is_file();
+            return workspace
+                .read_to_string(&ancestor.join("Cargo.lock"))
+                .is_ok();
         }
     }
 
@@ -489,12 +498,13 @@ fn analyze_root(
     decision: &ExecutionDecision,
     broker: &ExecutionBroker,
     cancellation: &CancellationToken,
+    workspace: &Workspace,
 ) -> AnalyzerResult {
     let mut diagnostics = Vec::new();
     let mut failures = Vec::new();
     let mut completed_checks = 0_usize;
 
-    if has_cargo_lockfile(&root) {
+    if has_cargo_lockfile(&root, workspace) {
         match run_cargo(
             &root,
             ExternalOperation::DependencyAcquisition,
@@ -682,16 +692,34 @@ fn analyze_root(
     }
 }
 
-fn cargo_root(target: &Path) -> Option<PathBuf> {
-    let start = if target.is_dir() {
-        target
+fn cargo_root(target: &Path, workspace: &Workspace) -> Option<PathBuf> {
+    let absolute = if target.is_absolute() {
+        target.to_path_buf()
     } else {
-        target.parent().unwrap_or_else(|| Path::new("."))
+        std::env::current_dir().ok()?.join(target)
     };
-    start
-        .ancestors()
-        .find(|candidate| candidate.join("Cargo.toml").is_file())
-        .map(Path::to_path_buf)
+    let mut candidate = if target.is_dir() {
+        absolute
+    } else {
+        absolute.parent()?.to_path_buf()
+    };
+    let workspace_root = workspace.root_path();
+
+    loop {
+        if !candidate.starts_with(workspace_root) {
+            return None;
+        }
+        if workspace
+            .read_to_string(&candidate.join("Cargo.toml"))
+            .is_ok()
+        {
+            return Some(candidate);
+        }
+        if candidate == workspace_root {
+            return None;
+        }
+        candidate = candidate.parent()?.to_path_buf();
+    }
 }
 
 fn run_cargo(
