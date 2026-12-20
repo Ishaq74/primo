@@ -1,7 +1,6 @@
 #[cfg(unix)]
-use crate::workspace::FileIdentity;
+use crate::{limits::MAX_FIX_BACKUP_BYTES, workspace::FileIdentity};
 use crate::{
-    limits::MAX_FIX_BACKUP_BYTES,
     custom::{self, CustomRule},
     discovery::discover_files_in_workspace,
     execution::{CancellationToken, ExecutionBroker},
