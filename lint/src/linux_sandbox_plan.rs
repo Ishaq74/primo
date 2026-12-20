@@ -243,14 +243,15 @@ mod tests {
     fn rejects_symlinked_ancestor_components() {
         let parent = tempfile::tempdir().unwrap();
         let directory = tempfile::tempdir().unwrap();
+        let child = directory.path().join("child");
+        fs::create_dir(&child).unwrap();
         let link = parent.path().join("linked-parent");
         symlink(directory.path(), &link).unwrap();
         let source = link.join("child");
-        fs::create_dir(&source).unwrap_err();
 
         let mut plan = MountPlan::default();
         assert_eq!(
-            plan.add(&link, Path::new("/workspace"), MountAccess::ReadOnly),
+            plan.add(&source, Path::new("/workspace"), MountAccess::ReadOnly),
             Err(MountPlanError::SourceIsSymlink)
         );
     }
