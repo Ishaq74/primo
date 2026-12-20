@@ -718,6 +718,20 @@ impl Workspace {
             device: replacement_metadata.dev(),
             inode: replacement_metadata.ino(),
         };
+        let named_temporary = Self::open_unix_child(
+            &directory,
+            std::ffi::OsStr::from_bytes(temporary_name.as_bytes()),
+            false,
+        )?;
+        let named_temporary_metadata = named_temporary.metadata()?;
+        if named_temporary_metadata.dev() != replacement_identity.device
+            || named_temporary_metadata.ino() != replacement_identity.inode
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "temporary fix file was replaced before installation",
+            ));
+        }
 
         // SAFETY: both names are single components relative to the same live
         // directory descriptor. renameat replaces the directory entry itself;
@@ -734,6 +748,17 @@ impl Workspace {
             let error = io::Error::last_os_error();
             let _ = unlinkat_name(&directory, &temporary_name);
             return Err(error);
+        }
+
+        let installed = Self::open_unix_child(&directory, file_name, false)?;
+        let installed_metadata = installed.metadata()?;
+        if installed_metadata.dev() != replacement_identity.device
+            || installed_metadata.ino() != replacement_identity.inode
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "replacement was changed by another process during installation",
+            ));
         }
 
         // The file contents were synced before the atomic rename. A directory
