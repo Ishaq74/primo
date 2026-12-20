@@ -868,6 +868,11 @@ fn validate_local_link(
             "local link target escapes the analysis root: {raw_path}"
         ));
     }
+    if workspace.is_symlink(&target).unwrap_or(false) {
+        return Some(format!(
+            "local link target may escape the analysis root through a symbolic link: {raw_path}"
+        ));
+    }
     match workspace.exists(&target) {
         Ok(true) => {}
         Ok(false) => return Some(format!("local link target does not exist: {raw_path}")),
