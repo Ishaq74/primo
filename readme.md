@@ -101,6 +101,7 @@ Fonctionnalités envisagées :
 - Rapports structurés et explicatifs.
 
 Le système doit distinguer :
+
 - Les erreurs certaines.
 - Les violations de règles explicites.
 - Les risques techniques.
@@ -255,6 +256,7 @@ L'accompagnement ne doit jamais devenir une contrainte.
 Les agents doivent pouvoir découvrir et exploiter les capacités disponibles au moyen de contrats explicites et de résultats structurés.
 
 Ils doivent pouvoir comprendre :
+
 - Ce qu'une capacité réalise.
 - Les paramètres nécessaires.
 - Les résultats attendus.
@@ -429,6 +431,7 @@ L'intelligence artificielle constitue une capacité d'assistance et d'automatisa
 Les mécanismes déterministes doivent rester privilégiés pour les opérations qui nécessitent des résultats reproductibles.
 
 L'IA peut notamment :
+
 - Expliquer du code.
 - Proposer des corrections.
 - Analyser des résultats.
@@ -517,6 +520,7 @@ Les décisions doivent être expliquées et les mécanismes importants étudiés
 ### Dépendances justifiées
 
 Aucune dépendance ne doit être ajoutée sans expliquer :
+
 - Pourquoi elle est nécessaire.
 - Ce qu'elle apporte.
 - Comment elle fonctionne à notre niveau d'utilisation.

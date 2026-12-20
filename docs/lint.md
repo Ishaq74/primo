@@ -1,0 +1,206 @@
+# Primo Lint
+
+Primo Lint is the Rust library and command-line tool for analyzing Rust projects and Markdown documentation.
+
+## Build
+
+```bash
+cargo build --workspace
+```
+
+The package provides a reusable library (`primo_lint`) and a binary (`primo`). Its declared minimum supported Rust version (MSRV) is 1.85.
+
+## CLI
+
+```bash
+primo lint
+primo lint .
+primo lint README.md
+primo lint ./src
+primo lint rust
+primo lint markdown
+primo lint all
+primo lint --list-rules
+primo lint --explain MD001
+primo lint --format json
+primo lint --deny warnings
+primo lint --diff
+primo lint --fix
+primo lint --trust-cargo-execution
+```
+
+Selectors `rust`, `markdown`, and `all` analyze the current directory. Any other target is treated as a path. Because these selector words are reserved, use an explicit relative path such as `./rust` to analyze a directory with one of those names.
+
+### Options
+
+- `--format human|json`: output format; defaults to human.
+- `--list-rules`: list native Primo rules and the additional Clippy policies enabled by default.
+- `--explain RULE_ID`: explain one known rule.
+- `--fix`: apply supported safe automatic fixes. No files are modified without this option.
+- `--diff`: print a unified preview of supported fixes without writing.
+- `--trust-cargo-execution`: explicitly authorize Cargo checks, which may execute project build scripts and procedural macros. Without this option, Primo performs native Rust syntax/risk analysis but skips Cargo, Clippy, and rustfmt execution.
+- `--cargo-timeout-seconds N`: override the per-command Cargo deadline (1–600 seconds; default 120). This only has an effect when Cargo execution is explicitly trusted.
+- `--config PATH`: load an explicit TOML configuration.
+- `--exclude PATH`: exclude a path; may be repeated.
+- `--deny warnings`: make warnings blocking.
+- `--verbose`: include analyzer states and help text.
+- `--quiet`: print only errors and incomplete-analysis notices in human output; JSON output always retains the complete report.
+
+`--fix` and `--diff` are mutually exclusive. Rule listing and explanation do not accept a target path.
+
+## Configuration
+
+The optional configuration file is discovered at `.primo/lint.toml` in the target directory or one of its parents, or can be supplied with `--config`.
+
+```toml
+exclude = ["generated", "fixtures/large"]
+cargo_timeout_seconds = 120
+
+[markdown]
+enabled = true
+
+[rust]
+enabled = true
+
+[rules]
+disable = ["MD001"]
+
+[rules.severity]
+MD045 = "error"
+"clippy::dbg_macro" = "info"
+```
+
+Explicit CLI exclusions are added to configured exclusions. Built-in directory exclusions include VCS metadata and generated/build directories such as `.git`, `target`, `node_modules`, `vendor`, `dist`, and `build`.
+
+### Configuration precedence
+
+Configuration is loaded as one source, not merged from several files:
+
+1. An explicit `--config PATH` completely selects that file and disables automatic discovery.
+2. Without `--config`, Primo searches from the target directory (or the target file's parent) upward and uses the first `.primo/lint.toml` it finds.
+3. If no file is found, built-in defaults apply.
+4. Repeated `--exclude` CLI arguments are added to the exclusions from the selected file; they do not replace them.
+5. `--cargo-timeout-seconds` overrides `cargo_timeout_seconds` from the selected file. If neither is present, the default is 120 seconds.
+6. Rule enablement and severity are controlled by the selected file's `[rules]` table. Severity overrides are applied to diagnostics after analyzers run; disabled rules are removed from the report. `--deny warnings` changes the exit decision, not a rule's configured severity.
+
+
+Unknown native rule identifiers are rejected. Upstream Clippy identifiers, rustc error codes, `RUSTC`, and `RUSTFMT` can also be configured.
+
+### Declarative custom rules
+
+Custom rules are declared in the same TOML configuration. They use literal substring matching only; Primo does not load scripts, execute user-defined code, or evaluate regular expressions. Configuration is limited to 256 rules, 256 bytes per literal, 1,024 bytes per message, 16 extensions per rule, and 10,000 matches per file/rule and 25,000 diagnostics per analyzer. Preference findings cannot be assigned error severity, including through a severity override. Text analyzers skip individual source files larger than 32 MiB and report partial analysis rather than allocating unbounded source buffers. This keeps rule execution deterministic and avoids regex backtracking/resource-exhaustion risks.
+
+```toml
+[[custom_rules]]
+id = "CUSTOM_TODO"
+contains = "TODO"
+message = "Remove TODO markers before release."
+severity = "warning"
+kind = "recommendation"
+extensions = ["rs", "md"]
+```
+
+- IDs must start with `CUSTOM_` and contain only uppercase ASCII letters, digits, and underscores.
+- IDs must be unique within the configuration.
+- `contains` is a literal, case-sensitive substring of 1–256 bytes.
+- `message` is required and limited to 1,024 bytes.
+- `severity` accepts `error`, `warning`, `info`, or `hint`.
+- `kind` accepts the finding kinds listed above and defaults to `recommendation`.
+- `extensions` is an optional allow-list without leading dots; omitted means all discovered supported files.
+
+A match produces one diagnostic per occurrence, with one-based line and Unicode-character column positions. Custom rules do not propose automatic fixes. Invalid definitions fail configuration validation before any analyzer is run. Literal matching is intentionally modest: it does not support syntax-aware patterns, regular expressions, or arbitrary plugin code.
+
+## Library interface
+
+The library exposes one main operation:
+
+```rust
+use primo_lint::{LintEngine, LintRequest};
+
+let report = LintEngine::new().run(LintRequest::new(".")).unwrap();
+```
+
+The report contains a versioned schema, summary, diagnostics, and one result per analyzer. Analyzer execution failures are not disguised as source findings. If a discovered Markdown file or a local fragment target cannot be read, Markdown analysis continues for the remaining files and is marked `partial` rather than claiming that the unreadable content was verified. The JSON contract is documented in `docs/lint-report.schema.json`.
+
+`Diagnostic` fields are public for report construction and serialization. Callers constructing or deserializing diagnostics are responsible for preserving the data invariants: non-empty analyzer, rule identifier, and message; one-based non-zero line and column values when present; and a column only when a line is present. Diagnostics emitted by `LintEngine` satisfy these invariants.
+
+## Finding model
+
+Finding kind and severity are independent.
+
+Kinds:
+- Defect
+- Rule violation
+- Risk
+- Inconsistency
+- Convention
+- Preference
+- Recommendation
+
+Severities:
+- Error
+- Warning
+- Info
+- Hint
+
+A preference or recommendation is not automatically a technical error.
+
+## Analyzer behavior
+
+Diagnostics are sorted deterministically by path, line, column, rule identifier, and message. Markdown is parsed structurally with source offsets and a single-pass line index. Local links are checked against the filesystem; repeated references to the same Markdown target reuse one parsed heading index. Heading fragments use generated lowercase slugs, with numeric suffixes for duplicate headings. External URLs are not fetched.
+
+Rust analysis always parses discovered `.rs` files natively using `syn`, independently of Cargo. Native rules report syntax errors, `unwrap()`/`expect()` method calls, unsafe blocks without an immediately preceding `SAFETY:` comment, public unsafe APIs without a rustdoc `# Safety` section, and explicit `panic!`/`unreachable!` macros. These are syntax-level heuristics: method names are not type-resolved, so a user-defined method named `unwrap` can be flagged. The checks do not compile the project or expand procedural macros.
+
+Cargo analysis discovers the nearest ancestor manifest and invokes Cargo check and Clippy with `--locked`, plus rustfmt in check mode, only when `--trust-cargo-execution` is supplied. When a scanned directory contains multiple independent nested Cargo projects and no enclosing manifest, each discovered project is checked separately; diagnostic paths are qualified with their project root to avoid collisions. The lockfile must already be consistent; Primo will not create or update `Cargo.lock`. Cargo may still write build artifacts under `target`. Primo enables the Clippy policies `clippy::todo`, `clippy::unimplemented`, and `clippy::dbg_macro` in addition to Clippy's default set. A Rust file outside a Cargo project is reported as a partial analysis rather than a successful workspace check. Clippy and rustfmt must already be installed; Primo never installs tools.
+
+**Trust and execution boundary:** Cargo check and Clippy are disabled unless `--trust-cargo-execution` is explicitly supplied. When enabled, they use the default feature set, can download missing dependencies, and can execute package build scripts and procedural macros. Each Cargo process has a configurable 1–600-second deadline (120 seconds by default) and stdout/stderr capture is capped at 4 MiB per stream. On Unix, Primo starts Cargo in a dedicated process group and kills that group on timeout; on Windows, it uses `taskkill /T` where available and then kills the direct child. This is process lifecycle control, not a filesystem/network sandbox. Build scripts may still access files and the network while running. The `--locked` option protects the dependency lockfile; it does not constrain build-script side effects. For untrusted projects, do not enable Cargo execution unless an external OS/container sandbox is configured.
+
+## Fix safety
+
+Normal analysis is read-only. When `--fix` is requested, Primo applies validated safe edits, reruns the analyzers, and repeats for up to eight passes because one correction can reveal another rule violation. Supported safe automatic fixes currently include MD018 (insert the missing space after an ATX heading marker), MD022 (blank lines around headings), MD031 (blank lines around fenced code blocks), MD032 (blank lines around lists), and MD047 (add a missing final newline). Fixes carry a fingerprint of the complete source snapshot and are validated against that snapshot, expected text, UTF-8 boundaries, edit bounds, and overlap before any write begins. The fingerprint is an accidental-change detector, not a cryptographic security primitive.
+
+All modified file contents are staged in memory before writes start. Writes are per-file, not a transaction across multiple files: a filesystem failure during the write phase can leave earlier files updated. Do not treat multi-file fix application as atomic.
+
+The `similar` crate is used only to render unified diff previews; it does not participate in analysis or correction safety.
+
+### Dependency inventory
+
+The direct dependencies are intentionally limited to libraries that provide a capability the standard library does not offer. Versions are resolved and pinned by `Cargo.lock`; the license expressions below are the upstream SPDX declarations for the selected crates.
+
+| Crate | Scope | Why it is present | Declared license |
+|---|---|---|---|
+| `clap` | Runtime | Typed CLI parsing, help, and argument validation. | MIT OR Apache-2.0 |
+| `pulldown-cmark` | Runtime | CommonMark event parser with source byte ranges; avoids fragile Markdown-only regular expressions. | MIT |
+| `serde`, `serde_json` | Runtime | Stable typed configuration/report serialization and machine-readable Cargo diagnostic decoding. | MIT OR Apache-2.0 |
+| `syn` | Runtime | Rust syntax tree and visitor API for native syntax-level analysis without compiling or executing project code. | MIT OR Apache-2.0 |
+| `proc-macro2` | Runtime | Source span locations used to report native Rust line and column positions. | MIT OR Apache-2.0 |
+| `toml` | Runtime | Strict TOML configuration decoding. | MIT OR Apache-2.0 |
+| `similar` | Runtime | Unified diff rendering only; it is not part of fix validation. | Apache-2.0 OR MIT |
+| `libc` | Unix only | Process-group setup and termination for bounded Cargo subprocess execution. | MIT OR Apache-2.0 |
+| `tempfile` | Tests only | Isolated temporary projects and filesystem fixtures; never a runtime dependency. | MIT OR Apache-2.0 |
+
+Cargo.lock also records transitive dependencies and checksums. The table above inventories direct dependencies, not every transitive crate. Before publishing a binary or redistributing a bundled dependency set, generate and review a complete license inventory from the resolved lockfile rather than treating this direct-dependency table as a complete third-party notices file. No dependency is installed at runtime by Primo.
+
+
+## Resource limits
+
+Directory discovery stops with an explicit error after 100,000 entries. Markdown, native Rust, and custom-rule analyzers do not load an individual source file larger than 32 MiB. Such files are reported as skipped and make the relevant analyzer partial. Custom rule definitions and match output have the additional limits described above. Cargo subprocess output is capped independently at 4 MiB per stream. These limits are safeguards, not configurable throughput guarantees.
+
+## Performance measurement
+
+Run the reproducible large-Markdown benchmark with:
+
+```bash
+cargo bench --locked --bench lint_scale
+```
+
+It analyzes a generated document containing 10,000 headings, performs one warm-up iteration, and reports the median of ten measured runs. The benchmark reports measurements rather than enforcing a machine-dependent time threshold. Compare results on the same hardware, toolchain, and build profile; do not treat one machine's result as a universal performance guarantee.
+
+## Exit codes
+
+- `0`: analysis completed without blocking findings.
+- `1`: blocking findings, denied warnings, or incomplete required analysis.
+- `2`: invalid target, configuration, options, or fatal resource access (for example, an unreadable discovery directory). Individual unreadable Markdown files are reported as partial analysis so other files can still be checked.
+- `3`: unexpected internal failure.
+
+Warnings do not block by default. Use `--deny warnings` in CI when warnings must fail the command.

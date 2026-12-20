@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:primo:lint-report:v1",
+  "title": "Primo Lint Report v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "status", "summary", "analyzers", "diagnostics", "fixes_applied"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "status": { "enum": ["completed", "partial"] },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["errors", "warnings", "infos", "hints"],
+      "properties": {
+        "errors": { "type": "integer", "minimum": 0 },
+        "warnings": { "type": "integer", "minimum": 0 },
+        "infos": { "type": "integer", "minimum": 0 },
+        "hints": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "analyzers": { "type": "array", "items": { "$ref": "#/$defs/analyzer_result" } },
+    "diagnostics": { "type": "array", "items": { "$ref": "#/$defs/diagnostic" } },
+    "fixes_applied": { "type": "integer", "minimum": 0 }
+  },
+  "$defs": {
+    "diagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["analyzer", "rule_id", "kind", "severity", "message", "path", "line", "column", "help", "fix"],
+      "properties": {
+        "analyzer": { "type": "string", "minLength": 1 },
+        "rule_id": { "type": "string", "minLength": 1 },
+        "kind": { "enum": ["defect", "rule_violation", "risk", "inconsistency", "convention", "preference", "recommendation"] },
+        "severity": { "enum": ["hint", "info", "warning", "error"] },
+        "message": { "type": "string", "minLength": 1 },
+        "path": { "type": ["string", "null"] },
+        "line": { "type": ["integer", "null"], "minimum": 1 },
+        "column": { "type": ["integer", "null"], "minimum": 1 },
+        "help": { "type": ["string", "null"] },
+        "fix": { "oneOf": [{ "$ref": "#/$defs/fix" }, { "type": "null" }] }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "column": { "type": "integer" } },
+            "required": ["column"]
+          },
+          "then": {
+            "required": ["line"],
+            "properties": { "line": { "type": "integer", "minimum": 1 } }
+          }
+        }
+      ]
+    },
+    "fix": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "safety", "path", "source_fingerprint", "edits"],
+      "properties": {
+        "title": { "type": "string", "minLength": 1 },
+        "safety": { "enum": ["suggestion", "safe_automatic"] },
+        "path": { "type": "string", "minLength": 1 },
+        "source_fingerprint": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+        "edits": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["start", "end", "expected", "replacement"],
+            "properties": {
+              "start": { "type": "integer", "minimum": 0 },
+              "end": { "type": "integer", "minimum": 0 },
+              "expected": { "type": "string" },
+              "replacement": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "analyzer_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["analyzer", "status", "message", "diagnostics"],
+      "properties": {
+        "analyzer": { "type": "string", "minLength": 1 },
+        "status": { "enum": ["completed", "partial", "skipped", "not_applicable", "failed"] },
+        "message": { "type": ["string", "null"] },
+        "diagnostics": { "type": "array", "items": { "$ref": "#/$defs/diagnostic" } }
+      }
+    }
+  }
+}
