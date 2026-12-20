@@ -7,7 +7,6 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, T
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashSet},
-    fs,
     panic::{catch_unwind, AssertUnwindSafe},
     path::{Path, PathBuf},
 };
@@ -823,15 +822,15 @@ fn validate_local_link(
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .join(raw_path);
-        if candidate.exists() {
-            if candidate.is_dir() {
+        if workspace.exists(&candidate).unwrap_or(false) {
+            if workspace.is_dir(&candidate).unwrap_or(false) {
                 candidate.join("README.md")
             } else {
                 candidate
             }
         } else if candidate.extension().is_none() {
             let markdown_candidate = candidate.with_extension("md");
-            if markdown_candidate.exists() {
+            if workspace.exists(&markdown_candidate).unwrap_or(false) {
                 markdown_candidate
             } else {
                 candidate
@@ -841,12 +840,12 @@ fn validate_local_link(
         }
     };
 
-    if !path_is_within_root(scan_root, &target) {
+    if !workspace.contains_path(&target) {
         return Some(format!(
             "local link target escapes the analysis root: {raw_path}"
         ));
     }
-    if !target.exists() {
+    if !workspace.exists(&target).unwrap_or(false) {
         return Some(format!("local link target does not exist: {raw_path}"));
     }
 
@@ -894,35 +893,6 @@ fn validate_local_link(
     }
 
     None
-}
-
-fn path_is_within_root(root: &Path, target: &Path) -> bool {
-    let Ok(canonical_root) = fs::canonicalize(root) else {
-        return false;
-    };
-    let canonical_target = fs::canonicalize(target).unwrap_or_else(|_| normalize_path(target));
-    canonical_target.starts_with(canonical_root)
-}
-
-fn normalize_path(path: &Path) -> PathBuf {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else if let Ok(current_dir) = std::env::current_dir() {
-        current_dir.join(path)
-    } else {
-        return PathBuf::new();
-    };
-    let mut normalized = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                normalized.pop();
-            }
-            other => normalized.push(other.as_os_str()),
-        }
-    }
-    normalized
 }
 
 fn has_uri_scheme(destination: &str) -> bool {
