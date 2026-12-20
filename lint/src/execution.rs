@@ -8,7 +8,7 @@ use crate::security::{ExecutionDecision, ExternalOperation};
 use std::{
     ffi::OsString,
     fmt,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -35,6 +35,19 @@ enum EnvironmentPolicy {
     InheritHost,
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CancellationToken(Arc<AtomicBool>);
+
+impl CancellationToken {
+    pub(crate) fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct ExecutionRequest {
     operation: ExternalOperation,
@@ -44,9 +57,15 @@ pub(crate) struct ExecutionRequest {
     environment: EnvironmentPolicy,
     timeout: Duration,
     max_output_bytes: usize,
+    cancellation: CancellationToken,
 }
 
 impl ExecutionRequest {
+    pub(crate) fn with_cancellation(mut self, cancellation: CancellationToken) -> Self {
+        self.cancellation = cancellation;
+        self
+    }
+
     pub(crate) fn cargo(
         working_directory: &Path,
         arguments: &[&str],
@@ -61,6 +80,7 @@ impl ExecutionRequest {
             environment: EnvironmentPolicy::InheritHost,
             timeout: Duration::from_secs(timeout_seconds),
             max_output_bytes,
+            cancellation: CancellationToken::default(),
         }
     }
 }
@@ -123,6 +143,7 @@ pub(crate) enum ExecutionError {
     ReaderPanicked { stream: &'static str },
     TimedOut { seconds: u64 },
     InvalidDecision,
+    Cancelled,
 }
 
 impl fmt::Display for ExecutionError {
@@ -141,6 +162,7 @@ impl fmt::Display for ExecutionError {
             Self::InvalidDecision => {
                 formatter.write_str("execution decision does not authorize this request")
             }
+            Self::Cancelled => formatter.write_str("external execution was cancelled"),
         }
     }
 }
@@ -185,6 +207,9 @@ struct SystemProcessRunner;
 
 impl ProcessRunner for SystemProcessRunner {
     fn run(&self, request: &ExecutionRequest) -> Result<ExecutionOutput, ExecutionError> {
+        if request.cancellation.is_cancelled() {
+            return Err(ExecutionError::Cancelled);
+        }
         let program = request.program.as_str();
         let mut command = Command::new(program);
         command
@@ -236,6 +261,15 @@ impl ProcessRunner for SystemProcessRunner {
                     });
                 }
             }
+            if request.cancellation.is_cancelled() {
+                terminate_process_tree(&mut child);
+                let _ = child.wait();
+                timed_out = false;
+                break child.try_wait().ok().flatten().ok_or_else(|| ExecutionError::Io {
+                    stage: "waiting for cancelled external process",
+                    message: "process status was unavailable after termination".to_owned(),
+                })?;
+            }
             if started.elapsed() >= request.timeout {
                 timed_out = true;
                 terminate_process_tree(&mut child);
@@ -262,6 +296,9 @@ impl ProcessRunner for SystemProcessRunner {
                 message: error.to_string(),
             })?;
 
+        if request.cancellation.is_cancelled() {
+            return Err(ExecutionError::Cancelled);
+        }
         if timed_out {
             return Err(ExecutionError::TimedOut {
                 seconds: request.timeout.as_secs(),
@@ -337,10 +374,10 @@ mod tests {
     use crate::security::{
         BackendCapabilities, ExecutionPermission, SecurityPolicy, SecurityProfile,
     };
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     struct FakeRunner {
-        requests: Mutex<Vec<(PathBuf, Vec<OsString>, Duration, usize)>>,
+        requests: Arc<Mutex<Vec<(PathBuf, Vec<OsString>, Duration, usize)>>>,
     }
 
     impl ProcessRunner for FakeRunner {
@@ -363,7 +400,8 @@ mod tests {
 
     #[test]
     fn broker_passes_structured_request_to_injected_runner() {
-        let runner = FakeRunner { requests: Mutex::new(Vec::new()) };
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let runner = FakeRunner { requests: Arc::clone(&requests) };
         let broker = ExecutionBroker::with_runner(runner);
         let decision = SecurityPolicy::for_profile(SecurityProfile::Local)
             .with_network_policy(crate::security::NetworkPolicy::Allow)
@@ -384,8 +422,11 @@ mod tests {
         assert!(output.status.success());
         assert_eq!(output.stdout, b"fake output");
 
-        // The fake runner is intentionally the process boundary in this test;
-        // it verifies the structured request without spawning Cargo.
-        let _ = broker;
+        let captured = requests.lock().unwrap();
+        assert_eq!(captured.len(), 1);
+        assert_eq!(captured[0].0, PathBuf::from("/workspace/project"));
+        assert_eq!(captured[0].1, vec![OsString::from("check"), OsString::from("--locked")]);
+        assert_eq!(captured[0].2, Duration::from_secs(17));
+        assert_eq!(captured[0].3, 4096);
     }
 }

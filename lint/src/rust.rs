@@ -1,15 +1,13 @@
 use crate::limits::{MAX_DIAGNOSTICS_PER_ANALYZER, MAX_SOURCE_FILE_BYTES};
 use crate::model::{AnalyzerResult, AnalyzerStatus, Diagnostic, FindingKind, Severity};
-use crate::security::{ExecutionDecision, ExternalOperation, PolicyError};
+use crate::execution::{ExecutionBroker, ExecutionError, ExecutionOutput, ExecutionRequest};
+use crate::security::{ExecutionDecision, PolicyError};
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
     fs,
     io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    thread,
-    time::{Duration, Instant},
 };
 use syn::{
     spanned::Spanned,
@@ -20,6 +18,7 @@ use syn::{
 pub fn analyze(
     files: &[PathBuf],
     target: &Path,
+    broker: &ExecutionBroker,
     execution_decision: Result<ExecutionDecision, PolicyError>,
     timeout_seconds: u64,
 ) -> AnalyzerResult {
@@ -94,7 +93,7 @@ pub fn analyze(
     let mut failed_roots = 0_usize;
 
     for root in roots {
-        let result = analyze_root(root.clone(), timeout_seconds, &decision);
+        let result = analyze_root(root.clone(), timeout_seconds, &decision, broker);
         diagnostics.extend(result.diagnostics);
         match result.status {
             AnalyzerStatus::Completed => completed_roots += 1,
@@ -426,6 +425,7 @@ fn analyze_root(
     root: PathBuf,
     timeout_seconds: u64,
     decision: &ExecutionDecision,
+    broker: &ExecutionBroker,
 ) -> AnalyzerResult {
     let mut diagnostics = Vec::new();
     let mut failures = Vec::new();
@@ -435,6 +435,7 @@ fn analyze_root(
         &root,
         &["check", "--locked", "--message-format=json"],
         decision,
+        broker,
         timeout_seconds,
     ) {
         Ok(output) => {
@@ -506,7 +507,7 @@ fn analyze_root(
         Err(error) => failures.push(format!("could not start Clippy: {error}")),
     }
 
-    match run_cargo(&root, &["fmt", "--all", "--", "--check"], decision, timeout_seconds) {
+    match run_cargo(&root, &["fmt", "--all", "--", "--check"], decision, broker, timeout_seconds) {
         Ok(output) => {
             let combined = format!(
                 "{}{}",
@@ -574,138 +575,20 @@ fn cargo_root(target: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-const MAX_CAPTURED_OUTPUT: usize = 4 * 1024 * 1024;
-
 fn run_cargo(
     root: &Path,
     arguments: &[&str],
     decision: &ExecutionDecision,
+    broker: &ExecutionBroker,
     timeout_seconds: u64,
-) -> std::io::Result<std::process::Output> {
-    if decision.operation() != ExternalOperation::CargoVerification {
-        return Err(std::io::Error::other(
-            "execution decision does not authorize Cargo verification",
-        ));
-    }
-    debug_assert_eq!(decision.operation(), ExternalOperation::CargoVerification);
-    let mut command = Command::new("cargo");
-    command
-        .args(arguments)
-        .current_dir(root)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-
-    let mut child = command.spawn()?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| std::io::Error::other("Cargo stdout pipe was not created"))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| std::io::Error::other("Cargo stderr pipe was not created"))?;
-    let stdout_reader = thread::spawn(move || read_bounded(stdout));
-    let stderr_reader = thread::spawn(move || read_bounded(stderr));
-    let started = Instant::now();
-    let mut timed_out = false;
-
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if started.elapsed() >= Duration::from_secs(timeout_seconds) {
-            timed_out = true;
-            terminate_process_tree(&mut child);
-            break child.wait()?;
-        }
-        thread::sleep(Duration::from_millis(50));
-    };
-
-    let (mut stdout, stdout_truncated) = stdout_reader
-        .join()
-        .map_err(|_| std::io::Error::other("Cargo stdout reader panicked"))??;
-    let (mut stderr, stderr_truncated) = stderr_reader
-        .join()
-        .map_err(|_| std::io::Error::other("Cargo stderr reader panicked"))??;
-    if stdout_truncated {
-        stdout.extend_from_slice(b"\n[Primo: stdout capture truncated at 4 MiB]\n");
-    }
-    if stderr_truncated {
-        stderr.extend_from_slice(b"\n[Primo: stderr capture truncated at 4 MiB]\n");
-    }
-
-    if timed_out {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::TimedOut,
-            format!(
-                "Cargo command exceeded the {} second execution limit",
-                timeout_seconds
-            ),
-        ));
-    }
-
-    Ok(std::process::Output {
-        status,
-        stdout,
-        stderr,
-    })
-}
-
-fn read_bounded<R: Read>(mut reader: R) -> std::io::Result<(Vec<u8>, bool)> {
-    let mut captured = Vec::new();
-    let mut buffer = [0_u8; 8 * 1024];
-    let mut truncated = false;
-    loop {
-        let read = reader.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        let remaining = MAX_CAPTURED_OUTPUT.saturating_sub(captured.len());
-        let keep = remaining.min(read);
-        captured.extend_from_slice(&buffer[..keep]);
-        truncated |= keep < read;
-    }
-    Ok((captured, truncated))
-}
-
-fn terminate_process_tree(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    {
-        // Cargo is started in its own process group; kill the group so build
-        // scripts and compiler subprocesses do not outlive a timed-out check.
-        let process_group = -(child.id() as i32);
-        // SAFETY: the negative PID targets only the process group created for
-        // this child immediately before spawn.
-        unsafe {
-            libc::kill(process_group, libc::SIGKILL);
-        }
-        let _ = child.kill();
-    }
-
-    #[cfg(windows)]
-    {
-        // taskkill /T terminates Cargo's descendant process tree as well.
-        if let Some(system_root) = std::env::var_os("SystemRoot") {
-            let taskkill = PathBuf::from(system_root)
-                .join("System32")
-                .join("taskkill.exe");
-            let _ = Command::new(taskkill)
-                .args(["/PID", &child.id().to_string(), "/T", "/F"])
-                .status();
-        }
-        let _ = child.kill();
-    }
-
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = child.kill();
-    }
+) -> Result<ExecutionOutput, ExecutionError> {
+    let request = ExecutionRequest::cargo(
+        root,
+        arguments,
+        timeout_seconds,
+        decision.resource_limits().max_output_bytes,
+    );
+    broker.execute(decision, request)
 }
 
 fn normalize_diagnostic_paths(diagnostics: &mut [Diagnostic], root: &Path) {
@@ -718,17 +601,8 @@ fn normalize_diagnostic_paths(diagnostics: &mut [Diagnostic], root: &Path) {
     }
 }
 
-fn output_was_truncated(output: &std::process::Output) -> bool {
-    const STDOUT_MARKER: &[u8] = b"[Primo: stdout capture truncated at 4 MiB]";
-    const STDERR_MARKER: &[u8] = b"[Primo: stderr capture truncated at 4 MiB]";
-    output
-        .stdout
-        .windows(STDOUT_MARKER.len())
-        .any(|window| window == STDOUT_MARKER)
-        || output
-            .stderr
-            .windows(STDERR_MARKER.len())
-            .any(|window| window == STDERR_MARKER)
+fn output_was_truncated(output: &ExecutionOutput) -> bool {
+    output.stdout_truncated || output.stderr_truncated
 }
 
 fn parse_cargo_messages(bytes: &[u8], analyzer: &str) -> Vec<Diagnostic> {

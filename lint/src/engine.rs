@@ -1,6 +1,7 @@
 use crate::{
     custom::{self, CustomRule},
     discovery::discover_files,
+    execution::ExecutionBroker,
     limits::{MAX_DIAGNOSTICS_PER_ANALYZER, MAX_SOURCE_FILE_BYTES},
     markdown,
     model::{
@@ -255,9 +256,11 @@ impl LintEngine {
                     request.execution_permission,
                     &BackendCapabilities::none(),
                 );
+                let broker = ExecutionBroker::system();
                 analyzers.push(rust::analyze(
                     &rust_files,
                     &request.target,
+                    &broker,
                     execution_decision,
                     cargo_timeout_seconds,
                 ));
