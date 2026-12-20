@@ -1314,9 +1314,15 @@ mod tests {
             )
             .unwrap();
         let directory = tempfile::tempdir().unwrap();
-        fs::write(directory.path().join("Cargo.toml"),
-            "[package]\\nname = \\"sandbox-fixture\\"\\nversion = \\"0.1.0\\"\\nedition = \\"2021\\"\\n"
-        ).unwrap();
+        fs::write(
+            directory.path().join("Cargo.toml"),
+            r#"[package]
+name = "sandbox-fixture"
+version = "0.1.0"
+edition = "2021"
+"#,
+        )
+        .unwrap();
         let request = ExecutionRequest::cargo(
             ExternalOperation::CargoVerification, directory.path(), &["check"], 5, 1024,
         ).unwrap();
@@ -1342,9 +1348,15 @@ mod tests {
             )
             .unwrap();
         let directory = tempfile::tempdir().unwrap();
-        fs::write(directory.path().join("Cargo.toml"),
-            "[package]\\nname = \\"sandbox-fixture\\"\\nversion = \\"0.1.0\\"\\nedition = \\"2021\\"\\n"
-        ).unwrap();
+        fs::write(
+            directory.path().join("Cargo.toml"),
+            r#"[package]
+name = "sandbox-fixture"
+version = "0.1.0"
+edition = "2021"
+"#,
+        )
+        .unwrap();
         let request = ExecutionRequest::cargo(
             ExternalOperation::CargoVerification, directory.path(), &["check"], 5, 1024,
         ).unwrap();
