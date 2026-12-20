@@ -140,8 +140,7 @@ fn validate_source_directory(source: &Path) -> Result<PathBuf, MountPlanError> {
         return Err(MountPlanError::InvalidSourcePath);
     }
 
-    fs::canonicalize(source)
-        .map_err(|error| MountPlanError::SourceUnavailable(error.to_string()))
+    fs::canonicalize(source).map_err(|error| MountPlanError::SourceUnavailable(error.to_string()))
 }
 
 fn is_clean_destination(path: &Path) -> bool {
