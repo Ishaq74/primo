@@ -1,6 +1,7 @@
 use crate::{
     custom::{self, CustomRule},
     discovery::discover_files,
+    execution::{CancellationToken, ExecutionBroker},
     limits::{MAX_DIAGNOSTICS_PER_ANALYZER, MAX_SOURCE_FILE_BYTES},
     markdown,
     model::{
@@ -39,6 +40,8 @@ pub struct LintRequest {
     pub security_policy: SecurityPolicy,
     /// Explicit caller permission for external project execution.
     pub execution_permission: ExecutionPermission,
+    /// Cancellation handle shared with an external caller when needed.
+    pub cancellation: CancellationToken,
     /// Optional per-command Cargo timeout override (1–600 seconds).
     pub cargo_timeout_seconds: Option<u64>,
 }
@@ -54,6 +57,7 @@ impl LintRequest {
             diff: false,
             security_policy: SecurityPolicy::default(),
             execution_permission: ExecutionPermission::Denied,
+            cancellation: CancellationToken::new(),
             cargo_timeout_seconds: None,
         }
     }
@@ -255,9 +259,12 @@ impl LintEngine {
                     request.execution_permission,
                     &BackendCapabilities::none(),
                 );
+                let broker = ExecutionBroker::system();
                 analyzers.push(rust::analyze(
                     &rust_files,
                     &request.target,
+                    &broker,
+                    request.cancellation.clone(),
                     execution_decision,
                     cargo_timeout_seconds,
                 ));
