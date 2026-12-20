@@ -261,9 +261,9 @@ mod tests {
                 Path::new("/workspace/target"),
                 MountAccess::ReadWrite,
             ),
-            Err(MountPlanError::DestinationConflict(
-                PathBuf::from("/workspace")
-            ))
+            Err(MountPlanError::DestinationConflict(PathBuf::from(
+                "/workspace"
+            )))
         );
         assert_eq!(
             plan.add(second.path(), Path::new("/"), MountAccess::ReadWrite,),
