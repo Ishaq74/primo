@@ -68,6 +68,13 @@ pub struct IsolationRequirements {
     pub verified_backend: bool,
 }
 
+impl IsolationRequirements {
+    pub const fn requires_backend(self) -> bool {
+        self.network || self.filesystem || self.process_tree || self.resources
+            || self.syscall_filter || self.verified_backend
+    }
+}
+
 /// Evidence state for one isolation capability.
 ///
 /// Only `Verified` satisfies a security requirement. `Available` means the
