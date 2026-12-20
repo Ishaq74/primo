@@ -1,78 +1,22 @@
-# Primo Lint — Contrat SandboxBackend et faisabilité par plateforme
+# Primo Lint — Faisabilité des backends sandbox par plateforme
 
 > Issue : #19
-> Contrat commun : #17
-> Statut : contrat et étude de faisabilité ; aucun backend OS n'est implémenté dans cette étape.
+> Statut : étude de faisabilité et décision de support ; aucun backend OS n'est implémenté dans cette étape.
 > Décision de sécurité : aucune capacité de confinement n'est supposée disponible par défaut. Toute capacité absente, non activée ou non vérifiée entraîne un refus d'exécution dans les profils qui l'exigent.
 
 ## 1. Objectif
 
-Définir un vocabulaire commun entre SecurityPolicy, ExecutionBroker et les backends spécifiques à Linux, Windows et macOS. Le modèle doit empêcher qu'une simple détection d'API ou de version de noyau soit présentée comme une isolation effective.
+Décider, pour chaque système d'exploitation ciblé, si Primo peut fournir les garanties demandées par `restricted` et `strict` dans son modèle actuel de CLI. Cette étude distingue les primitives disponibles, les prérequis réels, les contraintes de distribution et les tests nécessaires.
 
-Cette étape ne doit pas introduire de faux sentiment de sécurité : le backend actuellement utilisé ne revendique que le contrôle d'environnement déjà assuré par Primo. Les profils `restricted` et `strict` restent donc refusés.
+Le contrat commun des capacités, les étapes `requested/available/activated/verified` et les obligations de `ExecutionBroker` sont définis dans [le contrat sandbox](lint-sandbox-contract.md). Cette issue ne duplique pas ce contrat et ne fournit aucun backend.
 
-## 2. Contrat de capacités
+## 2. Méthode d'évaluation
 
-### États distincts
+Chaque capacité doit être associée à un mécanisme natif, à ses prérequis et à un test qui vérifie le comportement effectif. La simple présence d'une API, d'un exécutable ou d'une version de noyau ne suffit pas à déclarer une capacité `Verified`.
 
-Chaque évaluation contient quatre éléments indépendants :
+Les critères communs sont : confinement filesystem, réseau, arbre de processus, ressources, réduction des privilèges, contrôle de l'environnement et, pour `strict`, filtrage des appels système. Une capacité indisponible sur l'hôte doit provoquer un refus explicite ; aucun profil ne peut être abaissé automatiquement.
 
-| Élément | Signification | Ce qu'il ne signifie pas |
-|---|---|---|
-| `requested` | Capacités exigées par le profil et la politique | Une capacité disponible sur l'hôte |
-| `available` | Le système et le backend peuvent fournir cette capacité pour la configuration demandée | Que les restrictions sont déjà appliquées |
-| `activated` | Le backend a préparé/activé le mécanisme pour cette exécution | Que son application a été vérifiée |
-| `verified` | Le backend dispose d'une preuve que la restriction sera en vigueur avant l'exécution du code du dépôt | Une garantie contre une compromission du noyau ou du backend |
-
-Invariant vérifié par le type :
-
-```text
-verified ⊆ activated ⊆ available
-```
-
-Le backend doit également fournir une identité lorsqu'il revendique une capacité OS. Le backend sans isolation ne revendique que `environment_control`, fourni par l'allowlist d'environnement du broker.
-
-### Vocabulaire minimal
-
-- `network_isolation` : blocage réseau effectif au niveau OS, pas seulement `CARGO_NET_OFFLINE`.
-- `filesystem_isolation` : accès limité aux chemins explicitement autorisés ; les chemins hors workspace sont refusés.
-- `process_tree_containment` : descendants rattachés, limités et terminables ensemble.
-- `resource_limits` : limites OS effectives sur le temps, CPU, mémoire, processus et stockage selon le profil.
-- `environment_control` : environnement enfant construit par Primo, sans héritage implicite des credentials, proxies, wrappers et flags de l'hôte.
-- `privilege_reduction` : impossibilité pour l'enfant d'obtenir des privilèges supplémentaires et réduction des droits effectifs.
-- `syscall_filter` : filtrage des appels système, exigé par `strict`.
-- `verified_backend` : identité du backend et vérification de la politique complète pour l'exécution demandée.
-
-### Autorisation et lancement
-
-1. SecurityPolicy calcule les exigences à partir du profil.
-2. Le backend évalue ces exigences et retourne un SandboxAssessment.
-3. L'évaluation doit correspondre exactement aux exigences demandées.
-4. L'évaluation doit être cohérente : une capacité vérifiée doit aussi être activée et disponible.
-5. SecurityPolicy n'émet ExecutionDecision que si toutes les capacités requises sont vérifiées.
-6. ExecutionBroker n'accepte qu'un ExecutionDecision construit par SecurityPolicy.
-7. Le backend de lancement devra installer les restrictions avant le premier `exec` du programme non fiable. Toute erreur d'installation doit empêcher le programme cible de démarrer.
-
-Un simple appel de détection (par exemple « Landlock existe » ou « Job Objects disponibles ») ne peut jamais marquer une capacité comme vérifiée. Le backend doit valider la configuration précise, les chemins, les limites et le comportement de refus. Les tests de conformité adversariaux de l'issue #22 restent obligatoires avant d'annoncer le support d'un profil.
-
-## 3. Exigences par profil
-
-| Capacité | local | restricted | strict |
-|---|---:|---:|---:|
-| Environnement contrôlé par Primo | Oui | Oui | Oui |
-| Réseau refusé par l'OS | Si demandé | Oui | Oui |
-| Filesystem limité au workspace | Non | Oui | Oui |
-| Process tree contrôlé | Non | Oui | Oui |
-| Limites OS de ressources | Non | Oui | Oui |
-| Réduction des privilèges | Non | Oui | Oui |
-| Filtrage syscall | Non | Non | Oui |
-| Backend vérifié | Non | Oui | Oui |
-
-Le profil `local` reste explicitement non isolé. Il nécessite le consentement avant les commandes Cargo et ne doit pas être présenté comme sûr pour un dépôt hostile.
-
-Le profil `restricted` exige une isolation OS complète pour les capacités listées. Le profil `strict` exige en plus un filtrage syscall et une preuve de conformité plus forte. Aucun profil ne peut être abaissé automatiquement si une capacité manque.
-
-## 4. Faisabilité Linux
+## 3. Faisabilité Linux
 
 ### Mécanismes
 
@@ -91,7 +35,7 @@ Linux est la première cible raisonnable pour un backend `restricted`. Le backen
 
 Le support `strict` n'est pas déclaré dans cette étape. Il dépendra d'une politique syscall réduite, de limites de ressources fiables et de la suite de conformité complète.
 
-## 5. Faisabilité Windows
+## 4. Faisabilité Windows
 
 ### Mécanismes
 
@@ -102,13 +46,13 @@ Le support `strict` n'est pas déclaré dans cette étape. Il dépendra d'une po
 
 ### Décision
 
-<badge color="warning">Faisable sous conditions — étude d'implémentation requise</badge>
+**Décision : Faisable sous conditions — étude d'implémentation requise.**
 
 Windows dispose de primitives adaptées. L'implémentation devra utiliser les API natives, vérifier les erreurs de création/assignation et démontrer que le processus ne peut pas s'exécuter avant l'application du token, du Job et de la politique réseau. Le choix d'une crate Windows devra être justifié dans l'issue d'implémentation : API couvertes, versions minimales, maintenance, surface unsafe et alternatives.
 
 La CI Windows actuelle ne constitue pas une preuve de sandbox : elle valide seulement la compilation et les tests fonctionnels du moteur.
 
-## 6. Faisabilité macOS
+## 5. Faisabilité macOS
 
 ### Mécanismes
 
@@ -124,7 +68,7 @@ Le backend macOS reste indisponible. Nous ne dépendrons pas de `sandbox-exec` d
 
 Une évolution vers une application macOS signée avec entitlements pourrait être étudiée séparément, mais ce serait un changement de modèle de distribution et de confiance, pas un fallback transparent.
 
-## 7. Matrice de support retenue
+## 6. Matrice de support retenue
 
 | Plateforme | local | restricted | strict |
 |---|---|---|---|
@@ -134,7 +78,7 @@ Une évolution vers une application macOS signée avec entitlements pourrait êt
 
 Cette matrice décrit une décision d'architecture, pas un support déjà livré. Tant que les backends ne sont pas implémentés et testés, Primo doit refuser les profils confinés.
 
-## 8. Plan de réalisation
+## 7. Décision et suites
 
 1. Issue #18 : backend Linux initial ; Landlock, seccomp/no_new_privs, ressources, terminaison et vérification runtime. Aucun fallback.
 2. Issue #19 : étude Windows/macOS avec décision go/no-go, versions minimales, contraintes de distribution et plan CI.
@@ -144,7 +88,7 @@ Cette matrice décrit une décision d'architecture, pas un support déjà livré
 
 Aucune dépendance n'est ajoutée par cette étude.
 
-## 9. Références techniques
+## 8. Références techniques
 
 ### Linux
 - [Landlock — Linux Kernel documentation](https://docs.kernel.org/userspace-api/landlock.html)
