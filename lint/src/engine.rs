@@ -607,12 +607,14 @@ fn commit_staged_fixes(
                     ))
                 })?
         };
-        backup_file.write_all(original.as_bytes()).map_err(|error| {
-            LintError::FixApplication(format!(
-                "cannot write recovery copy for {}: {error}",
-                path.display()
-            ))
-        })?;
+        backup_file
+            .write_all(original.as_bytes())
+            .map_err(|error| {
+                LintError::FixApplication(format!(
+                    "cannot write recovery copy for {}: {error}",
+                    path.display()
+                ))
+            })?;
         backup_file.sync_all().map_err(|error| {
             LintError::FixApplication(format!(
                 "cannot sync recovery copy for {}: {error}",
