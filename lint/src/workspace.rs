@@ -922,6 +922,38 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn replacement_stays_inside_the_pinned_root_after_path_replacement() {
+        use std::os::unix::fs::symlink;
+
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("project");
+        let moved_root = parent.path().join("project-moved");
+        let outside = parent.path().join("outside");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(root.join("README.md"), "inside").unwrap();
+        fs::write(outside.join("README.md"), "outside").unwrap();
+        let workspace = Workspace::open(&root).unwrap();
+
+        fs::rename(&root, &moved_root).unwrap();
+        symlink(&outside, &root).unwrap();
+
+        workspace
+            .replace_file_if_unchanged(&root.join("README.md"), "inside", "updated", None)
+            .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(moved_root.join("README.md")).unwrap(),
+            "updated"
+        );
+        assert_eq!(
+            fs::read_to_string(outside.join("README.md")).unwrap(),
+            "outside"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn replacement_refuses_a_concurrent_content_change() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("README.md");
