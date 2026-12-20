@@ -1151,8 +1151,9 @@ fn terminate_process_tree(child: &mut std::process::Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sandbox::SandboxAssessment;
     use crate::security::{
-        BackendCapabilities, ExecutionPermission, NetworkPolicy, SecurityPolicy, SecurityProfile,
+        ExecutionPermission, NetworkPolicy, SecurityPolicy, SecurityProfile,
     };
     use std::sync::{Arc, Mutex};
 
@@ -1193,7 +1194,7 @@ mod tests {
             .authorize(
                 ExternalOperation::CargoVerification,
                 ExecutionPermission::Granted,
-                &BackendCapabilities::none(),
+                &SandboxAssessment::broker_only(SecurityPolicy::for_profile(SecurityProfile::Local).with_network_policy(NetworkPolicy::Allow).requirements()),
             )
             .unwrap();
         let request = ExecutionRequest::cargo(
