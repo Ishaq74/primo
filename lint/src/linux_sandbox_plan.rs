@@ -136,7 +136,10 @@ fn is_clean_destination(path: &Path) -> bool {
     for component in components {
         match component {
             Component::Normal(_) => has_name = true,
-            Component::CurDir | Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+            Component::CurDir
+            | Component::ParentDir
+            | Component::RootDir
+            | Component::Prefix(_) => {
                 return false;
             }
         }
@@ -161,12 +164,8 @@ mod tests {
             MountAccess::ReadOnly,
         )
         .unwrap();
-        plan.add(
-            first.path(),
-            Path::new("/workspace"),
-            MountAccess::ReadOnly,
-        )
-        .unwrap();
+        plan.add(first.path(), Path::new("/workspace"), MountAccess::ReadOnly)
+            .unwrap();
 
         assert_eq!(plan.mounts().len(), 2);
         assert_eq!(plan.mounts()[0].destination(), Path::new("/toolchain"));
@@ -243,12 +242,8 @@ mod tests {
         let first = tempfile::tempdir().unwrap();
         let second = tempfile::tempdir().unwrap();
         let mut plan = MountPlan::default();
-        plan.add(
-            first.path(),
-            Path::new("/workspace"),
-            MountAccess::ReadOnly,
-        )
-        .unwrap();
+        plan.add(first.path(), Path::new("/workspace"), MountAccess::ReadOnly)
+            .unwrap();
 
         assert_eq!(
             plan.add(
@@ -256,9 +251,9 @@ mod tests {
                 Path::new("/workspace"),
                 MountAccess::ReadWrite,
             ),
-            Err(MountPlanError::DestinationConflict(
-                PathBuf::from("/workspace")
-            ))
+            Err(MountPlanError::DestinationConflict(PathBuf::from(
+                "/workspace"
+            )))
         );
         assert_eq!(
             plan.add(
@@ -271,11 +266,7 @@ mod tests {
             ))
         );
         assert_eq!(
-            plan.add(
-                second.path(),
-                Path::new("/"),
-                MountAccess::ReadWrite,
-            ),
+            plan.add(second.path(), Path::new("/"), MountAccess::ReadWrite,),
             Err(MountPlanError::InvalidDestination)
         );
     }
