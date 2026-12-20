@@ -192,7 +192,7 @@ A preference or recommendation is not automatically a technical error.
 
 ## External execution boundary
 
-Every external process request—including Cargo verification, dependency acquisition, and the Rustup toolchain preflight—is owned by the internal `ExecutionBroker`. It centralizes process creation, output capture, timeout handling, cancellation, and best-effort child cleanup. Analyzer code cannot construct a `Command` directly.
+Every external process request—including Cargo verification, dependency acquisition, and the Rustup toolchain preflight—is owned by the internal `ExecutionBroker`. It centralizes process creation, output capture, timeout handling, cancellation, and best-effort child cleanup. Analyzer code cannot construct a `Command` directly. Before spawning, the broker revalidates that the unforgeable ExecutionDecision still contains every guarantee required by its profile.
 
 ### Broker and toolchain
 

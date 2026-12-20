@@ -32,6 +32,7 @@ Cargo-based project checks are disabled unless a trusted caller explicitly autho
 - [Rule reference](docs/lint-rules.md)
 - [JSON report schema](docs/lint-report.schema.json)
 - [Fuzzing guide](docs/lint-fuzzing.md)
+- [Sandbox backend contract and platform feasibility](docs/lint-sandbox-platform-feasibility.md)
 
 ## Current analysis boundary
 
