@@ -1157,6 +1157,12 @@ mod tests {
     };
     use std::sync::{Arc, Mutex};
 
+    fn local_assessment() -> SandboxAssessment {
+        let policy = SecurityPolicy::for_profile(SecurityProfile::Local)
+            .with_network_policy(NetworkPolicy::Allow);
+        SandboxAssessment::broker_only(policy.requirements())
+    }
+
     type CapturedRequest = (PathBuf, Vec<OsString>, Duration, usize);
 
     struct FakeRunner {
@@ -1194,7 +1200,7 @@ mod tests {
             .authorize(
                 ExternalOperation::CargoVerification,
                 ExecutionPermission::Granted,
-                &SandboxAssessment::broker_only(SecurityPolicy::for_profile(SecurityProfile::Local).with_network_policy(NetworkPolicy::Allow).requirements()),
+                &local_assessment(),
             )
             .unwrap();
         let request = ExecutionRequest::cargo(
