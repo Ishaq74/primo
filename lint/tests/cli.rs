@@ -532,7 +532,6 @@ fn truncated_cargo_output_is_reported_as_partial_analysis() {
         .contains("output was truncated"));
 }
 
-
 #[test]
 fn lint_module_readme_passes_enabled_markdown_rules() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("README.md");
