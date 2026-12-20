@@ -1,6 +1,7 @@
 #[cfg(unix)]
 use crate::workspace::FileIdentity;
 use crate::{
+    limits::MAX_FIX_BACKUP_BYTES,
     custom::{self, CustomRule},
     discovery::discover_files_in_workspace,
     execution::{CancellationToken, ExecutionBroker},
@@ -565,11 +566,21 @@ fn commit_staged_fixes(
             ))
         })?;
     let mut backup_paths = Vec::with_capacity(staged.len());
+    let mut total_backup_bytes = 0_u64;
 
     // Preserve every original source before the first workspace write. The
     // private temporary directory remains if rollback cannot safely complete
     // or the process is forcibly interrupted.
     for (path, original, _, _) in &staged {
+        total_backup_bytes = total_backup_bytes
+            .checked_add(original.len() as u64)
+            .filter(|total| *total <= MAX_FIX_BACKUP_BYTES)
+            .ok_or_else(|| {
+                LintError::FixApplication(format!(
+                    "recovery snapshots exceed the {} MiB transaction limit",
+                    MAX_FIX_BACKUP_BYTES / (1024 * 1024)
+                ))
+            })?;
         let relative = workspace.relative_path(path).map_err(|error| {
             LintError::FixApplication(format!(
                 "cannot prepare recovery copy for {}: {error}",
