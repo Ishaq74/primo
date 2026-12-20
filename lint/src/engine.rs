@@ -1165,12 +1165,7 @@ mod fix_transaction_tests {
         fs::write(&path, "original").unwrap();
 
         let error = commit_staged_fixes_with_hook(
-            vec![(
-                path.clone(),
-                "original".to_owned(),
-                "updated".to_owned(),
-                1,
-            )],
+            vec![(path.clone(), "original".to_owned(), "updated".to_owned(), 1)],
             |backed_up_path| {
                 // Simulate another process creating a new file after the original
                 // has been moved aside but before the replacement is installed.
