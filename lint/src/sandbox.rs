@@ -49,7 +49,7 @@ impl CapabilitySet {
         match capability {
             Capability::NetworkIsolation => self.network_isolation,
             Capability::FilesystemIsolation => self.filesystem_isolation,
-            Capability::ProcessTreeContainment => self.process_tree_containment,
+            Capability::ProcessTreeIsolation => self.process_tree_containment,
             Capability::ResourceLimits => self.resource_limits,
             Capability::EnvironmentControl => self.environment_control,
             Capability::PrivilegeReduction => self.privilege_reduction,
