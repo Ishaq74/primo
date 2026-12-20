@@ -8,8 +8,8 @@ mod markdown;
 mod model;
 mod rules;
 mod rust;
-mod security;
 mod sandbox;
+mod security;
 
 pub use engine::{LintEngine, LintRequest, Selection};
 pub use model::{
@@ -19,7 +19,7 @@ pub use model::{
 pub use rules::{find_rule, rules, RuleInfo};
 pub use sandbox::{CapabilitySet, SandboxAssessment, SandboxRequest};
 pub use security::{
-    Capability, EffectiveGuarantees, ExecutionDecision, ExecutionPermission,
-    ExternalOperation, FilesystemScope, IsolationRequirements, NetworkPolicy, PolicyError,
-    ResourceLimits, SecurityPolicy, SecurityProfile,
+    Capability, EffectiveGuarantees, ExecutionDecision, ExecutionPermission, ExternalOperation,
+    FilesystemScope, IsolationRequirements, NetworkPolicy, PolicyError, ResourceLimits,
+    SecurityPolicy, SecurityProfile,
 };

@@ -74,25 +74,57 @@ pub struct IsolationRequirements {
 }
 
 impl IsolationRequirements {
-    pub const fn network_isolation(self) -> bool { self.network }
-    pub const fn filesystem_isolation(self) -> bool { self.filesystem }
-    pub const fn process_tree_control(self) -> bool { self.process_tree }
-    pub const fn resource_limits(self) -> bool { self.resources }
-    pub const fn environment_control(self) -> bool { self.environment_control }
-    pub const fn privilege_reduction(self) -> bool { self.privilege_reduction }
-    pub const fn syscall_filter(self) -> bool { self.syscall_filter }
-    pub const fn verified_backend(self) -> bool { self.verified_backend }
+    pub const fn network_isolation(self) -> bool {
+        self.network
+    }
+    pub const fn filesystem_isolation(self) -> bool {
+        self.filesystem
+    }
+    pub const fn process_tree_control(self) -> bool {
+        self.process_tree
+    }
+    pub const fn resource_limits(self) -> bool {
+        self.resources
+    }
+    pub const fn environment_control(self) -> bool {
+        self.environment_control
+    }
+    pub const fn privilege_reduction(self) -> bool {
+        self.privilege_reduction
+    }
+    pub const fn syscall_filter(self) -> bool {
+        self.syscall_filter
+    }
+    pub const fn verified_backend(self) -> bool {
+        self.verified_backend
+    }
 
     pub(crate) fn required_capabilities(self) -> Vec<Capability> {
         let mut required = Vec::new();
-        if self.network { required.push(Capability::NetworkIsolation); }
-        if self.filesystem { required.push(Capability::FilesystemIsolation); }
-        if self.process_tree { required.push(Capability::ProcessTreeIsolation); }
-        if self.resources { required.push(Capability::ResourceLimits); }
-        if self.environment_control { required.push(Capability::EnvironmentControl); }
-        if self.privilege_reduction { required.push(Capability::PrivilegeReduction); }
-        if self.syscall_filter { required.push(Capability::SyscallFilter); }
-        if self.verified_backend { required.push(Capability::VerifiedBackend); }
+        if self.network {
+            required.push(Capability::NetworkIsolation);
+        }
+        if self.filesystem {
+            required.push(Capability::FilesystemIsolation);
+        }
+        if self.process_tree {
+            required.push(Capability::ProcessTreeIsolation);
+        }
+        if self.resources {
+            required.push(Capability::ResourceLimits);
+        }
+        if self.environment_control {
+            required.push(Capability::EnvironmentControl);
+        }
+        if self.privilege_reduction {
+            required.push(Capability::PrivilegeReduction);
+        }
+        if self.syscall_filter {
+            required.push(Capability::SyscallFilter);
+        }
+        if self.verified_backend {
+            required.push(Capability::VerifiedBackend);
+        }
         required
     }
 }
@@ -123,14 +155,30 @@ impl EffectiveGuarantees {
         }
     }
 
-    pub const fn network_isolated(self) -> bool { self.network }
-    pub const fn filesystem_isolated(self) -> bool { self.filesystem }
-    pub const fn process_tree_isolated(self) -> bool { self.process_tree }
-    pub const fn resources_limited(self) -> bool { self.resources }
-    pub const fn environment_controlled(self) -> bool { self.environment_control }
-    pub const fn privileges_reduced(self) -> bool { self.privilege_reduction }
-    pub const fn syscall_filtered(self) -> bool { self.syscall_filter }
-    pub const fn backend_verified(self) -> bool { self.verified_backend }
+    pub const fn network_isolated(self) -> bool {
+        self.network
+    }
+    pub const fn filesystem_isolated(self) -> bool {
+        self.filesystem
+    }
+    pub const fn process_tree_isolated(self) -> bool {
+        self.process_tree
+    }
+    pub const fn resources_limited(self) -> bool {
+        self.resources
+    }
+    pub const fn environment_controlled(self) -> bool {
+        self.environment_control
+    }
+    pub const fn privileges_reduced(self) -> bool {
+        self.privilege_reduction
+    }
+    pub const fn syscall_filtered(self) -> bool {
+        self.syscall_filter
+    }
+    pub const fn backend_verified(self) -> bool {
+        self.verified_backend
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,7 +273,9 @@ pub struct SecurityPolicy {
 }
 
 impl Default for SecurityPolicy {
-    fn default() -> Self { Self::for_profile(SecurityProfile::Local) }
+    fn default() -> Self {
+        Self::for_profile(SecurityProfile::Local)
+    }
 }
 
 impl SecurityPolicy {
@@ -270,10 +320,18 @@ impl SecurityPolicy {
         self.limits = limits;
         self
     }
-    pub const fn profile(self) -> SecurityProfile { self.profile }
-    pub const fn network_policy(self) -> NetworkPolicy { self.network }
-    pub const fn filesystem_scope(self) -> FilesystemScope { self.filesystem }
-    pub const fn resource_limits(self) -> ResourceLimits { self.limits }
+    pub const fn profile(self) -> SecurityProfile {
+        self.profile
+    }
+    pub const fn network_policy(self) -> NetworkPolicy {
+        self.network
+    }
+    pub const fn filesystem_scope(self) -> FilesystemScope {
+        self.filesystem
+    }
+    pub const fn resource_limits(self) -> ResourceLimits {
+        self.limits
+    }
 
     /// Capabilities that must be verified before an external process can run.
     pub const fn requirements(self) -> IsolationRequirements {
@@ -414,13 +472,27 @@ pub struct ExecutionDecision {
 }
 
 impl ExecutionDecision {
-    pub const fn operation(self) -> ExternalOperation { self.operation }
-    pub const fn profile(self) -> SecurityProfile { self.profile }
-    pub const fn network_policy(self) -> NetworkPolicy { self.network }
-    pub const fn filesystem_scope(self) -> FilesystemScope { self.filesystem }
-    pub const fn resource_limits(self) -> ResourceLimits { self.limits }
-    pub const fn backend_id(self) -> Option<&'static str> { self.backend_id }
-    pub const fn guarantees(self) -> EffectiveGuarantees { self.guarantees }
+    pub const fn operation(self) -> ExternalOperation {
+        self.operation
+    }
+    pub const fn profile(self) -> SecurityProfile {
+        self.profile
+    }
+    pub const fn network_policy(self) -> NetworkPolicy {
+        self.network
+    }
+    pub const fn filesystem_scope(self) -> FilesystemScope {
+        self.filesystem
+    }
+    pub const fn resource_limits(self) -> ResourceLimits {
+        self.limits
+    }
+    pub const fn backend_id(self) -> Option<&'static str> {
+        self.backend_id
+    }
+    pub const fn guarantees(self) -> EffectiveGuarantees {
+        self.guarantees
+    }
 
     pub(crate) fn has_required_guarantees(self) -> bool {
         let policy = SecurityPolicy::for_profile(self.profile)
@@ -440,7 +512,9 @@ mod tests {
     use super::*;
     use crate::sandbox::CapabilitySet;
 
-    fn allow() -> ExecutionPermission { ExecutionPermission::Granted }
+    fn allow() -> ExecutionPermission {
+        ExecutionPermission::Granted
+    }
 
     fn assessment(policy: SecurityPolicy, capabilities: CapabilitySet) -> SandboxAssessment {
         SandboxAssessment::for_test(
@@ -606,11 +680,7 @@ mod tests {
             SandboxAssessment::for_test(policy.requirements(), available, activated, verified);
 
         assert_eq!(
-            policy.authorize(
-                ExternalOperation::CargoVerification,
-                allow(),
-                &assessment
-            ),
+            policy.authorize(ExternalOperation::CargoVerification, allow(), &assessment),
             Err(PolicyError::MissingCapabilities(vec![
                 Capability::NetworkIsolation,
                 Capability::FilesystemIsolation,
@@ -632,11 +702,7 @@ mod tests {
             SandboxAssessment::for_test(policy.requirements(), available, activated, verified);
 
         assert_eq!(
-            policy.authorize(
-                ExternalOperation::CargoVerification,
-                allow(),
-                &assessment
-            ),
+            policy.authorize(ExternalOperation::CargoVerification, allow(), &assessment),
             Err(PolicyError::MissingCapabilities(vec![
                 Capability::NetworkIsolation,
                 Capability::FilesystemIsolation,
@@ -658,11 +724,7 @@ mod tests {
             SandboxAssessment::for_test(policy.requirements(), available, activated, verified);
 
         assert_eq!(
-            policy.authorize(
-                ExternalOperation::CargoVerification,
-                allow(),
-                &assessment
-            ),
+            policy.authorize(ExternalOperation::CargoVerification, allow(), &assessment),
             Err(PolicyError::InconsistentAssessment)
         );
     }
@@ -674,11 +736,7 @@ mod tests {
         let assessment = assessment(other_policy, all_caps());
 
         assert_eq!(
-            policy.authorize(
-                ExternalOperation::CargoVerification,
-                allow(),
-                &assessment
-            ),
+            policy.authorize(ExternalOperation::CargoVerification, allow(), &assessment),
             Err(PolicyError::AssessmentMismatch)
         );
     }
@@ -703,8 +761,7 @@ mod tests {
                     .required_capabilities()
                     .into_iter()
                     .all(|capability| caps.has(capability));
-                let assessment =
-                    SandboxAssessment::for_test(requirements, caps, caps, caps);
+                let assessment = SandboxAssessment::for_test(requirements, caps, caps, caps);
                 let granted =
                     policy.authorize(ExternalOperation::CargoVerification, allow(), &assessment);
                 assert_eq!(

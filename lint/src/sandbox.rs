@@ -4,9 +4,7 @@
 //! must report requested, available, activated, and verified capabilities
 //! separately. The policy layer accepts only verified capabilities.
 
-use crate::security::{
-    Capability, IsolationRequirements, ResourceLimits, SecurityProfile,
-};
+use crate::security::{Capability, IsolationRequirements, ResourceLimits, SecurityProfile};
 
 /// A read-only description of the capabilities reported by a sandbox backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -153,7 +151,6 @@ impl SandboxAssessment {
             && self.activated.is_subset_of(self.available)
     }
 
-
     pub(crate) const fn from_backend(
         backend_id: Option<&'static str>,
         requested: IsolationRequirements,
@@ -278,13 +275,11 @@ mod tests {
 
     #[test]
     fn inconsistent_assessment_is_detectable() {
-        let requirements = SecurityPolicy::for_profile(SecurityProfile::Restricted)
-            .requirements();
+        let requirements = SecurityPolicy::for_profile(SecurityProfile::Restricted).requirements();
         let available = CapabilitySet::for_requirements(requirements);
         let activated = CapabilitySet::none();
         let verified = CapabilitySet::for_requirements(requirements);
-        let assessment =
-            SandboxAssessment::for_test(requirements, available, activated, verified);
+        let assessment = SandboxAssessment::for_test(requirements, available, activated, verified);
 
         assert!(!assessment.is_consistent());
     }
@@ -294,12 +289,7 @@ mod tests {
     impl SandboxBackend for VerifiedFakeBackend {
         fn assess(&self, request: SandboxRequest) -> SandboxAssessment {
             let verified = CapabilitySet::for_requirements(request.requirements());
-            SandboxAssessment::for_test(
-                request.requirements(),
-                verified,
-                verified,
-                verified,
-            )
+            SandboxAssessment::for_test(request.requirements(), verified, verified, verified)
         }
     }
 
