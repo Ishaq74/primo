@@ -397,21 +397,26 @@ impl Workspace {
         let parent = relative.parent().unwrap_or_else(|| Path::new(""));
         let directory = match self.open_unix_directory_relative(parent) {
             Ok(directory) => directory,
-            Err(error) if error.kind() == io::ErrorKind::NotFound
-                || error.raw_os_error() == Some(libc::ELOOP) =>
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(libc::ELOOP) =>
             {
                 return Ok(None);
             }
             Err(error) => return Err(error),
         };
         let name = relative.file_name().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "workspace path must identify an entry")
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "workspace path must identify an entry",
+            )
         })?;
         match Self::classify_unix_child(&directory, name) {
             Ok(kind) if kind != UnixEntryKind::Other => Ok(Some(kind)),
             Ok(_) => Ok(None),
-            Err(error) if error.kind() == io::ErrorKind::NotFound
-                || error.raw_os_error() == Some(libc::ELOOP) =>
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(libc::ELOOP) =>
             {
                 Ok(None)
             }
@@ -424,8 +429,9 @@ impl Workspace {
         let relative = self.relative_path(path)?;
         let candidate = self.root.join(relative);
         match fs::symlink_metadata(candidate) {
-            Ok(metadata) if !metadata.file_type().is_symlink()
-                && (metadata.is_file() || metadata.is_dir()) =>
+            Ok(metadata)
+                if !metadata.file_type().is_symlink()
+                    && (metadata.is_file() || metadata.is_dir()) =>
             {
                 Ok(Some(()))
             }
@@ -713,7 +719,6 @@ mod tests {
     }
 }
 
-
 #[cfg(all(test, unix))]
 mod entry_metadata_tests {
     use super::*;
@@ -725,7 +730,11 @@ mod entry_metadata_tests {
         let outside = tempfile::tempdir().unwrap();
         fs::create_dir(root.path().join("real-dir")).unwrap();
         fs::write(outside.path().join("secret.md"), "secret").unwrap();
-        symlink(outside.path().join("secret.md"), root.path().join("linked.md")).unwrap();
+        symlink(
+            outside.path().join("secret.md"),
+            root.path().join("linked.md"),
+        )
+        .unwrap();
         symlink(outside.path(), root.path().join("linked-dir")).unwrap();
 
         let workspace = Workspace::open(root.path()).unwrap();
