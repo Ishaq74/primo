@@ -431,7 +431,6 @@ pub fn analyze(
             path,
             &link.destination,
             &headings,
-            scan_root,
             workspace,
             &mut incomplete,
             &mut fragment_cache,
@@ -798,7 +797,6 @@ fn validate_local_link(
     path: &Path,
     destination: &str,
     current_headings: &[String],
-    scan_root: &Path,
     workspace: &Workspace,
     incomplete: &mut Vec<String>,
     fragment_cache: &mut BTreeMap<PathBuf, Option<Vec<String>>>,
@@ -822,15 +820,36 @@ fn validate_local_link(
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .join(raw_path);
-        if workspace.exists(&candidate).unwrap_or(false) {
-            if workspace.is_dir(&candidate).unwrap_or(false) {
+        let candidate_exists = match workspace.exists(&candidate) {
+            Ok(exists) => exists,
+            Err(error) => {
+                incomplete.push(format!("could not inspect local link target {}: {error}", candidate.display()));
+                false
+            }
+        };
+        if candidate_exists {
+            let candidate_is_dir = match workspace.is_dir(&candidate) {
+                Ok(is_dir) => is_dir,
+                Err(error) => {
+                    incomplete.push(format!("could not inspect local link target {}: {error}", candidate.display()));
+                    false
+                }
+            };
+            if candidate_is_dir {
                 candidate.join("README.md")
             } else {
                 candidate
             }
         } else if candidate.extension().is_none() {
             let markdown_candidate = candidate.with_extension("md");
-            if workspace.exists(&markdown_candidate).unwrap_or(false) {
+            let markdown_candidate_exists = match workspace.exists(&markdown_candidate) {
+                Ok(exists) => exists,
+                Err(error) => {
+                    incomplete.push(format!("could not inspect local link target {}: {error}", markdown_candidate.display()));
+                    false
+                }
+            };
+            if markdown_candidate_exists {
                 markdown_candidate
             } else {
                 candidate
@@ -845,8 +864,13 @@ fn validate_local_link(
             "local link target escapes the analysis root: {raw_path}"
         ));
     }
-    if !workspace.exists(&target).unwrap_or(false) {
-        return Some(format!("local link target does not exist: {raw_path}"));
+    match workspace.exists(&target) {
+        Ok(true) => {}
+        Ok(false) => return Some(format!("local link target does not exist: {raw_path}")),
+        Err(error) => {
+            incomplete.push(format!("could not inspect local link target {}: {error}", target.display()));
+            return Some(format!("local link target could not be inspected: {raw_path}"));
+        }
     }
 
     if let Some(fragment) = fragment {
