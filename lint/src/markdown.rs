@@ -79,11 +79,7 @@ fn push_limited_diagnostic<F>(
     }
 }
 
-pub fn analyze(
-    path: &Path,
-    source: &str,
-    workspace: &Workspace,
-) -> MarkdownAnalysis {
+pub fn analyze(path: &Path, source: &str, workspace: &Workspace) -> MarkdownAnalysis {
     // Contain assertions from the third-party parser on malformed input.
     let (structure, parser_failed) =
         match catch_unwind(AssertUnwindSafe(|| parse_structure(source))) {
@@ -880,7 +876,9 @@ fn validate_local_link(
                 "could not inspect local link target {}: {error}",
                 target.display()
             ));
-            return Some(format!("local link target could not be inspected: {raw_path}"));
+            return Some(format!(
+                "local link target could not be inspected: {raw_path}"
+            ));
         }
     }
 
