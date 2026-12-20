@@ -1303,7 +1303,9 @@ mod tests {
             executed: Arc::clone(&executed),
         };
         let broker = ExecutionBroker::with_sandbox_backend(
-            FakeRunner { requests: Arc::clone(&requests) },
+            FakeRunner {
+                requests: Arc::clone(&requests),
+            },
             backend,
         );
         let decision = SecurityPolicy::for_profile(SecurityProfile::Restricted)
@@ -1324,8 +1326,13 @@ edition = "2021"
         )
         .unwrap();
         let request = ExecutionRequest::cargo(
-            ExternalOperation::CargoVerification, directory.path(), &["check"], 5, 1024,
-        ).unwrap();
+            ExternalOperation::CargoVerification,
+            directory.path(),
+            &["check"],
+            5,
+            1024,
+        )
+        .unwrap();
 
         assert_eq!(
             broker.execute(&decision, request).unwrap_err(),
@@ -1361,7 +1368,10 @@ edition = "2021"
             ExternalOperation::CargoVerification, directory.path(), &["check"], 5, 1024,
         ).unwrap();
 
-        assert_eq!(broker.execute(&decision, request).unwrap_err(), ExecutionError::SandboxUnavailable);
+        assert_eq!(
+            broker.execute(&decision, request).unwrap_err(),
+            ExecutionError::SandboxUnavailable
+        );
     }
 
     #[test]
