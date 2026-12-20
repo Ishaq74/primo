@@ -82,7 +82,6 @@ fn push_limited_diagnostic<F>(
 pub fn analyze(
     path: &Path,
     source: &str,
-    scan_root: &Path,
     workspace: &Workspace,
 ) -> MarkdownAnalysis {
     // Contain assertions from the third-party parser on malformed input.
