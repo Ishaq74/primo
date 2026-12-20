@@ -593,6 +593,7 @@ struct PreparedFix {
     temporary_path: PathBuf,
     backup_directory: PathBuf,
     backup_path: PathBuf,
+    original_content: String,
     original_backed_up: bool,
     replacement_installed: bool,
 }
@@ -714,7 +715,24 @@ fn commit_staged_fixes(staged: Vec<(PathBuf, String, String, usize)>) -> Result<
     let count = staged.iter().map(|(_, _, _, edits)| *edits).sum();
     let mut prepared = Vec::with_capacity(staged.len());
 
-    for (path, _original, content, _) in staged {
+    for (path, original_content, content, _) in staged {
+        let current_content = match fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(error) => {
+                cleanup_prepared_fixes(&prepared);
+                return Err(LintError::FixApplication(format!(
+                    "cannot re-read {} before staging: {error}",
+                    path.display()
+                )));
+            }
+        };
+        if current_content != original_content {
+            cleanup_prepared_fixes(&prepared);
+            return Err(LintError::FixApplication(format!(
+                "source changed while fixes were being prepared: {}",
+                path.display()
+            )));
+        }
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) => {
@@ -761,6 +779,7 @@ fn commit_staged_fixes(staged: Vec<(PathBuf, String, String, usize)>) -> Result<
             temporary_path,
             backup_directory,
             backup_path,
+            original_content,
             original_backed_up: false,
             replacement_installed: false,
         });
@@ -770,6 +789,28 @@ fn commit_staged_fixes(staged: Vec<(PathBuf, String, String, usize)>) -> Result<
         let path = prepared[index].path.clone();
         let temporary_path = prepared[index].temporary_path.clone();
         let backup_path = prepared[index].backup_path.clone();
+        let expected_content = prepared[index].original_content.clone();
+        let current_content = match fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(error) => {
+                let rollback_failures = rollback_prepared_fixes(&mut prepared[..index]);
+                cleanup_prepared_fixes(&prepared);
+                return Err(LintError::FixApplication(format!(
+                    "cannot re-read {} before replacement: {error}{}",
+                    path.display(),
+                    format_rollback_failures(&rollback_failures)
+                )));
+            }
+        };
+        if current_content != expected_content {
+            let rollback_failures = rollback_prepared_fixes(&mut prepared[..index]);
+            cleanup_prepared_fixes(&prepared);
+            return Err(LintError::FixApplication(format!(
+                "source changed immediately before replacement: {}{}",
+                path.display(),
+                format_rollback_failures(&rollback_failures)
+            )));
+        }
 
         if let Err(error) = fs::rename(&path, &backup_path) {
             let rollback_failures = rollback_prepared_fixes(&mut prepared[..index]);
@@ -902,6 +943,7 @@ mod fix_transaction_tests {
             temporary_path,
             backup_directory: backup_directory.clone(),
             backup_path,
+            original_content: "original".to_owned(),
             original_backed_up: true,
             replacement_installed: true,
         }];
