@@ -1,5 +1,6 @@
 use crate::limits::{MAX_DIAGNOSTICS_PER_ANALYZER, MAX_SOURCE_FILE_BYTES};
 use crate::model::{AnalyzerResult, AnalyzerStatus, Diagnostic, FindingKind, Severity};
+use crate::security::{ExecutionDecision, ExternalOperation, PolicyError};
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
@@ -19,7 +20,7 @@ use syn::{
 pub fn analyze(
     files: &[PathBuf],
     target: &Path,
-    trust_cargo_execution: bool,
+    execution_decision: Result<ExecutionDecision, PolicyError>,
     timeout_seconds: u64,
 ) -> AnalyzerResult {
     if files.is_empty() {
@@ -63,25 +64,21 @@ pub fn analyze(
         };
     }
 
-    if !trust_cargo_execution && !roots.is_empty() {
-        return AnalyzerResult {
-            analyzer: "rust".to_owned(),
-            status: if native_failures.is_empty() {
-                AnalyzerStatus::Skipped
-            } else {
-                AnalyzerStatus::Partial
-            },
-            message: Some(if native_failures.is_empty() {
-                "Cargo checks were skipped because they can execute project build scripts and procedural macros; pass --trust-cargo-execution only for trusted projects".to_owned()
-            } else {
-                format!(
-                    "native analysis incomplete; Cargo execution was not authorized: {}",
-                    native_failures.join("; ")
-                )
-            }),
-            diagnostics,
-        };
-    }
+    let decision = match execution_decision {
+        Ok(decision) => decision,
+        Err(error) => {
+            return AnalyzerResult {
+                analyzer: "rust".to_owned(),
+                status: if native_failures.is_empty() { AnalyzerStatus::Skipped } else { AnalyzerStatus::Partial },
+                message: Some(if native_failures.is_empty() {
+                    format!("Cargo checks were skipped: {error}")
+                } else {
+                    format!("native analysis incomplete; Cargo execution was refused: {error}; {}", native_failures.join("; "))
+                }),
+                diagnostics,
+            };
+        }
+    };
 
     let native_incomplete = !native_failures.is_empty();
     let mut messages = native_failures;
@@ -90,7 +87,7 @@ pub fn analyze(
     let mut failed_roots = 0_usize;
 
     for root in roots {
-        let result = analyze_root(root.clone(), timeout_seconds);
+        let result = analyze_root(root.clone(), timeout_seconds, &decision);
         diagnostics.extend(result.diagnostics);
         match result.status {
             AnalyzerStatus::Completed => completed_roots += 1,
@@ -418,7 +415,7 @@ impl<'ast> Visit<'ast> for NativeRustVisitor<'_> {
     }
 }
 
-fn analyze_root(root: PathBuf, timeout_seconds: u64) -> AnalyzerResult {
+fn analyze_root(root: PathBuf, timeout_seconds: u64, decision: &ExecutionDecision) -> AnalyzerResult {
     let mut diagnostics = Vec::new();
     let mut failures = Vec::new();
     let mut completed_checks = 0_usize;
@@ -426,6 +423,7 @@ fn analyze_root(root: PathBuf, timeout_seconds: u64) -> AnalyzerResult {
     match run_cargo(
         &root,
         &["check", "--locked", "--message-format=json"],
+        decision,
         timeout_seconds,
     ) {
         Ok(output) => {
@@ -497,7 +495,7 @@ fn analyze_root(root: PathBuf, timeout_seconds: u64) -> AnalyzerResult {
         Err(error) => failures.push(format!("could not start Clippy: {error}")),
     }
 
-    match run_cargo(&root, &["fmt", "--all", "--", "--check"], timeout_seconds) {
+    match run_cargo(&root, &["fmt", "--all", "--", "--check"], decision, timeout_seconds) {
         Ok(output) => {
             let combined = format!(
                 "{}{}",
@@ -570,8 +568,10 @@ const MAX_CAPTURED_OUTPUT: usize = 4 * 1024 * 1024;
 fn run_cargo(
     root: &Path,
     arguments: &[&str],
+    decision: &ExecutionDecision,
     timeout_seconds: u64,
 ) -> std::io::Result<std::process::Output> {
+    debug_assert_eq!(decision.operation(), ExternalOperation::CargoVerification);
     let mut command = Command::new("cargo");
     command
         .args(arguments)

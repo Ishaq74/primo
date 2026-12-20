@@ -1,4 +1,4 @@
-use primo_lint::{LintEngine, LintRequest, Selection};
+use primo_lint::{ExecutionPermission, LintEngine, LintRequest, NetworkPolicy, SecurityPolicy, SecurityProfile, Selection};
 use std::fs;
 
 #[test]
@@ -30,7 +30,8 @@ fn nested_cargo_projects_are_analyzed_without_collapsing_equal_relative_paths() 
 
     let mut request = LintRequest::new(directory.path());
     request.selection = Selection::Rust;
-    request.trust_cargo_execution = true;
+    request.security_policy = SecurityPolicy::for_profile(SecurityProfile::Local).with_network_policy(NetworkPolicy::Allow);
+    request.execution_permission = ExecutionPermission::Granted;
     let report = LintEngine::new().run(request).unwrap();
 
     let rust = report
@@ -75,7 +76,8 @@ fn missing_cargo_lockfile_is_reported_without_creating_or_modifying_one() {
 
     let mut request = LintRequest::new(directory.path());
     request.selection = Selection::Rust;
-    request.trust_cargo_execution = true;
+    request.security_policy = SecurityPolicy::for_profile(SecurityProfile::Local).with_network_policy(NetworkPolicy::Allow);
+    request.execution_permission = ExecutionPermission::Granted;
     let report = LintEngine::new().run(request).unwrap();
 
     let rust = report
