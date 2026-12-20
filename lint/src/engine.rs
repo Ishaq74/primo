@@ -840,6 +840,7 @@ fn rollback_prepared_fixes(files: &mut [PreparedFix]) -> Vec<String> {
     failures
 }
 
+#[cfg(not(unix))]
 fn format_rollback_failures(failures: &[String]) -> String {
     if failures.is_empty() {
         String::new()
