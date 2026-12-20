@@ -906,7 +906,6 @@ mod tests {
     use super::*;
     use std::fs;
 
-
     #[cfg(unix)]
     #[test]
     fn replacement_is_atomic_and_preserves_mode() {
