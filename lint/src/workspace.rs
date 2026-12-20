@@ -16,10 +16,12 @@ use std::ffi::OsString;
 
 use std::{
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
+
+#[cfg(unix)]
+use std::{io::Write, sync::atomic::{AtomicU64, Ordering}};
 
 use crate::limits::MAX_SOURCE_FILE_BYTES;
 
@@ -32,6 +34,7 @@ pub(crate) enum UnixEntryKind {
     Other,
 }
 
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct FileIdentity {
     device: u64,
