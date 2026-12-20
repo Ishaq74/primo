@@ -5,7 +5,9 @@
 //! still execute with the host user's filesystem and network permissions in
 //! the local profile; platform isolation is a separate layer.
 
-use crate::security::{ExecutionDecision, ExternalOperation};
+use crate::security::{
+    BackendCapabilities, ExecutionDecision, ExternalOperation, IsolationRequirements,
+};
 use std::{
     collections::BTreeMap,
     env,
@@ -168,6 +170,8 @@ pub(crate) enum ExecutionError {
         seconds: u64,
     },
     InvalidDecision,
+    SandboxUnavailable,
+    SandboxCapabilitiesUnverified,
     Cancelled,
 }
 
@@ -196,6 +200,12 @@ impl fmt::Display for ExecutionError {
             Self::InvalidDecision => {
                 formatter.write_str("execution decision does not authorize this request")
             }
+            Self::SandboxUnavailable => {
+                formatter.write_str("the requested sandbox backend is unavailable")
+            }
+            Self::SandboxCapabilitiesUnverified => {
+                formatter.write_str("the sandbox backend did not verify every required capability")
+            }
             Self::Cancelled => formatter.write_str("external execution was cancelled"),
         }
     }
@@ -207,8 +217,26 @@ pub(crate) trait ProcessRunner: Send + Sync {
     fn run(&self, request: &ExecutionRequest) -> Result<ExecutionOutput, ExecutionError>;
 }
 
+/// OS backends own the isolation boundary and process launch for restricted
+/// operations. They must activate and verify every requested control before
+/// delegating process creation to the supplied runner.
+pub(crate) trait SandboxBackend: Send + Sync {
+    /// Return the backend's current evidence, not merely platform support.
+    fn capabilities(&self) -> BackendCapabilities;
+
+    /// Run only after all requested controls are active and verified. A backend
+    /// must fail closed and must never call the runner after partial setup.
+    fn execute(
+        &self,
+        request: &ExecutionRequest,
+        runner: &dyn ProcessRunner,
+        requirements: IsolationRequirements,
+    ) -> Result<ExecutionOutput, ExecutionError>;
+}
+
 pub(crate) struct ExecutionBroker {
     runner: Box<dyn ProcessRunner>,
+    sandbox_backend: Option<Box<dyn SandboxBackend>>,
 }
 
 impl ExecutionBroker {
@@ -218,6 +246,7 @@ impl ExecutionBroker {
                 project_root: project_root.to_path_buf(),
                 environment: Mutex::new(None),
             }),
+            sandbox_backend: None,
         }
     }
 
@@ -225,6 +254,18 @@ impl ExecutionBroker {
     fn with_runner(runner: impl ProcessRunner + 'static) -> Self {
         Self {
             runner: Box::new(runner),
+            sandbox_backend: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_sandbox_backend(
+        runner: impl ProcessRunner + 'static,
+        sandbox_backend: impl SandboxBackend + 'static,
+    ) -> Self {
+        Self {
+            runner: Box::new(runner),
+            sandbox_backend: Some(Box::new(sandbox_backend)),
         }
     }
 
@@ -235,6 +276,17 @@ impl ExecutionBroker {
     ) -> Result<ExecutionOutput, ExecutionError> {
         if decision.operation() != request.operation {
             return Err(ExecutionError::InvalidDecision);
+        }
+        let requirements = decision.requirements();
+        if requirements.requires_backend() {
+            let backend = self
+                .sandbox_backend
+                .as_ref()
+                .ok_or(ExecutionError::SandboxUnavailable)?;
+            if !backend.capabilities().satisfies(requirements) {
+                return Err(ExecutionError::SandboxCapabilitiesUnverified);
+            }
+            return backend.execute(&request, self.runner.as_ref(), requirements);
         }
         self.runner.run(&request)
     }
@@ -1184,6 +1236,35 @@ mod tests {
         }
     }
 
+    struct FakeSandboxBackend {
+        capabilities: BackendCapabilities,
+        executed: Arc<AtomicBool>,
+    }
+
+    impl SandboxBackend for FakeSandboxBackend {
+        fn capabilities(&self) -> BackendCapabilities {
+            self.capabilities
+        }
+
+        fn execute(
+            &self,
+            request: &ExecutionRequest,
+            runner: &dyn ProcessRunner,
+            requirements: IsolationRequirements,
+        ) -> Result<ExecutionOutput, ExecutionError> {
+            if !self.capabilities.satisfies(requirements) {
+                return Err(ExecutionError::SandboxCapabilitiesUnverified);
+            }
+            self.executed.store(true, Ordering::SeqCst);
+            runner.run(request)
+        }
+    }
+
+    fn verified_backend_capabilities() -> BackendCapabilities {
+        use crate::security::CapabilityState::Verified;
+        BackendCapabilities::new(Verified, Verified, Verified, Verified, Verified, Verified)
+    }
+
     #[test]
     fn cancelled_request_is_rejected_before_process_creation() {
         let token = CancellationToken::new();
@@ -1207,6 +1288,95 @@ mod tests {
         .with_cancellation(token);
         let result = ExecutionBroker::system(Path::new(".")).execute(&decision, request);
         assert_eq!(result.unwrap_err(), ExecutionError::Cancelled);
+    }
+
+    #[test]
+    fn broker_refuses_to_launch_when_backend_capabilities_are_not_verified() {
+        use crate::security::CapabilityState::{Activated, Verified};
+
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let executed = Arc::new(AtomicBool::new(false));
+        let backend = FakeSandboxBackend {
+            capabilities: BackendCapabilities::new(
+                Activated, Verified, Verified, Verified, Verified, Verified,
+            ),
+            executed: Arc::clone(&executed),
+        };
+        let broker = ExecutionBroker::with_sandbox_backend(
+            FakeRunner {
+                requests: Arc::clone(&requests),
+            },
+            backend,
+        );
+        let decision = SecurityPolicy::for_profile(SecurityProfile::Restricted)
+            .authorize(
+                ExternalOperation::CargoVerification,
+                ExecutionPermission::Granted,
+                &verified_backend_capabilities(),
+            )
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("Cargo.toml"),
+            r#"[package]
+name = "sandbox-fixture"
+version = "0.1.0"
+edition = "2021"
+"#,
+        )
+        .unwrap();
+        let request = ExecutionRequest::cargo(
+            ExternalOperation::CargoVerification,
+            directory.path(),
+            &["check"],
+            5,
+            1024,
+        )
+        .unwrap();
+
+        assert_eq!(
+            broker.execute(&decision, request).unwrap_err(),
+            ExecutionError::SandboxCapabilitiesUnverified,
+        );
+        assert!(!executed.load(Ordering::SeqCst));
+        assert!(requests.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn broker_refuses_isolated_execution_without_a_backend() {
+        let broker = ExecutionBroker::with_runner(FakeRunner {
+            requests: Arc::new(Mutex::new(Vec::new())),
+        });
+        let decision = SecurityPolicy::for_profile(SecurityProfile::Restricted)
+            .authorize(
+                ExternalOperation::CargoVerification,
+                ExecutionPermission::Granted,
+                &verified_backend_capabilities(),
+            )
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("Cargo.toml"),
+            r#"[package]
+name = "sandbox-fixture"
+version = "0.1.0"
+edition = "2021"
+"#,
+        )
+        .unwrap();
+        let request = ExecutionRequest::cargo(
+            ExternalOperation::CargoVerification,
+            directory.path(),
+            &["check"],
+            5,
+            1024,
+        )
+        .unwrap();
+
+        assert_eq!(
+            broker.execute(&decision, request).unwrap_err(),
+            ExecutionError::SandboxUnavailable
+        );
     }
 
     #[test]

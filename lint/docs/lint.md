@@ -294,3 +294,8 @@ Warnings do not block by default. Use `--deny warnings` in CI when warnings must
 ## Fuzz testing
 
 The public Markdown and Rust analysis paths have dedicated libFuzzer targets. If the third-party Markdown parser panics on malformed input, Primo contains the panic at the parser boundary and marks that file's Markdown analysis as partial rather than terminating the process. See [the fuzzing guide](lint-fuzzing.md) for local commands, corpus handling, and the bounded weekly CI campaign.
+
+
+## Security profiles and sandbox support
+
+The external execution policy and its current platform support boundaries are described in [the sandbox backend contract and platform feasibility assessment](lint-sandbox-contract.md). A successful policy check or a local-profile execution is not a claim of OS isolation. Restricted and strict execution remain unavailable until a platform backend passes its adversarial conformance suite.

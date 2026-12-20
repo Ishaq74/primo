@@ -17,7 +17,7 @@ pub use model::{
 };
 pub use rules::{find_rule, rules, RuleInfo};
 pub use security::{
-    BackendCapabilities, Capability, EffectiveGuarantees, ExecutionDecision, ExecutionPermission,
-    ExternalOperation, FilesystemScope, IsolationRequirements, NetworkPolicy, PolicyError,
-    ResourceLimits, SecurityPolicy, SecurityProfile,
+    BackendCapabilities, Capability, CapabilityState, EffectiveGuarantees, ExecutionDecision,
+    ExecutionPermission, ExternalOperation, FilesystemScope, IsolationRequirements, NetworkPolicy,
+    PolicyError, ResourceLimits, SecurityPolicy, SecurityProfile,
 };

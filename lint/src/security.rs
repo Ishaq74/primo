@@ -68,39 +68,69 @@ pub struct IsolationRequirements {
     pub verified_backend: bool,
 }
 
+impl IsolationRequirements {
+    pub const fn requires_backend(self) -> bool {
+        self.network
+            || self.filesystem
+            || self.process_tree
+            || self.resources
+            || self.syscall_filter
+            || self.verified_backend
+    }
+}
+
+/// Evidence state for one isolation capability.
+///
+/// Only `Verified` satisfies a security requirement. `Available` means the
+/// platform exposes a mechanism; `Activated` means setup succeeded; neither
+/// proves that the requested restriction is actually enforced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CapabilityState {
+    Unavailable,
+    Available,
+    Activated,
+    Verified,
+}
+
+impl CapabilityState {
+    pub const fn is_verified(self) -> bool {
+        matches!(self, Self::Verified)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BackendCapabilities {
-    network: bool,
-    filesystem: bool,
-    process_tree: bool,
-    resources: bool,
-    syscall_filter: bool,
-    verified_backend: bool,
+    network: CapabilityState,
+    filesystem: CapabilityState,
+    process_tree: CapabilityState,
+    resources: CapabilityState,
+    syscall_filter: CapabilityState,
+    verified_backend: CapabilityState,
 }
 
 impl BackendCapabilities {
     /// No sandbox backend is currently available.
     pub const fn none() -> Self {
         Self {
-            network: false,
-            filesystem: false,
-            process_tree: false,
-            resources: false,
-            syscall_filter: false,
-            verified_backend: false,
+            network: CapabilityState::Unavailable,
+            filesystem: CapabilityState::Unavailable,
+            process_tree: CapabilityState::Unavailable,
+            resources: CapabilityState::Unavailable,
+            syscall_filter: CapabilityState::Unavailable,
+            verified_backend: CapabilityState::Unavailable,
         }
     }
 
-    /// Used only by policy unit tests; production backends will expose verified
-    /// capabilities through the sandbox contract introduced in the next stage.
+    /// Construct a capability report from backend evidence. Authorization only
     #[cfg(test)]
-    const fn verified(
-        network: bool,
-        filesystem: bool,
-        process_tree: bool,
-        resources: bool,
-        syscall_filter: bool,
-        verified_backend: bool,
+    /// accepts `Verified`; weaker states remain visible for diagnostics.
+    pub(crate) const fn new(
+        network: CapabilityState,
+        filesystem: CapabilityState,
+        process_tree: CapabilityState,
+        resources: CapabilityState,
+        syscall_filter: CapabilityState,
+        verified_backend: CapabilityState,
     ) -> Self {
         Self {
             network,
@@ -110,6 +140,54 @@ impl BackendCapabilities {
             syscall_filter,
             verified_backend,
         }
+    }
+
+    pub const fn state(self, capability: Capability) -> CapabilityState {
+        match capability {
+            Capability::NetworkIsolation => self.network,
+            Capability::FilesystemIsolation => self.filesystem,
+            Capability::ProcessTreeIsolation => self.process_tree,
+            Capability::ResourceLimits => self.resources,
+            Capability::SyscallFilter => self.syscall_filter,
+            Capability::VerifiedBackend => self.verified_backend,
+        }
+    }
+
+    pub const fn satisfies(self, requirements: IsolationRequirements) -> bool {
+        (!requirements.network || self.network.is_verified())
+            && (!requirements.filesystem || self.filesystem.is_verified())
+            && (!requirements.process_tree || self.process_tree.is_verified())
+            && (!requirements.resources || self.resources.is_verified())
+            && (!requirements.syscall_filter || self.syscall_filter.is_verified())
+            && (!requirements.verified_backend || self.verified_backend.is_verified())
+    }
+
+    /// Used only by policy unit tests; production backends must provide evidence
+    /// through the SandboxBackend contract.
+    #[cfg(test)]
+    fn verified(
+        network: bool,
+        filesystem: bool,
+        process_tree: bool,
+        resources: bool,
+        syscall_filter: bool,
+        verified_backend: bool,
+    ) -> Self {
+        let state = |enabled| {
+            if enabled {
+                CapabilityState::Verified
+            } else {
+                CapabilityState::Unavailable
+            }
+        };
+        Self::new(
+            state(network),
+            state(filesystem),
+            state(process_tree),
+            state(resources),
+            state(syscall_filter),
+            state(verified_backend),
+        )
     }
 }
 
@@ -359,22 +437,22 @@ impl SecurityPolicy {
 
         let r = self.requirements();
         let mut missing = Vec::new();
-        if r.network && !capabilities.network {
+        if r.network && !capabilities.network.is_verified() {
             missing.push(Capability::NetworkIsolation);
         }
-        if r.filesystem && !capabilities.filesystem {
+        if r.filesystem && !capabilities.filesystem.is_verified() {
             missing.push(Capability::FilesystemIsolation);
         }
-        if r.process_tree && !capabilities.process_tree {
+        if r.process_tree && !capabilities.process_tree.is_verified() {
             missing.push(Capability::ProcessTreeIsolation);
         }
-        if r.resources && !capabilities.resources {
+        if r.resources && !capabilities.resources.is_verified() {
             missing.push(Capability::ResourceLimits);
         }
-        if r.syscall_filter && !capabilities.syscall_filter {
+        if r.syscall_filter && !capabilities.syscall_filter.is_verified() {
             missing.push(Capability::SyscallFilter);
         }
-        if r.verified_backend && !capabilities.verified_backend {
+        if r.verified_backend && !capabilities.verified_backend.is_verified() {
             missing.push(Capability::VerifiedBackend);
         }
         if !missing.is_empty() {
@@ -393,13 +471,14 @@ impl SecurityPolicy {
             network: self.network,
             filesystem: self.filesystem,
             limits: self.limits,
+            requirements: r,
             guarantees: EffectiveGuarantees {
-                network: capabilities.network,
-                filesystem: capabilities.filesystem,
-                process_tree: capabilities.process_tree,
-                resources: capabilities.resources,
-                syscall_filter: capabilities.syscall_filter,
-                verified_backend: capabilities.verified_backend,
+                network: capabilities.network.is_verified(),
+                filesystem: capabilities.filesystem.is_verified(),
+                process_tree: capabilities.process_tree.is_verified(),
+                resources: capabilities.resources.is_verified(),
+                syscall_filter: capabilities.syscall_filter.is_verified(),
+                verified_backend: capabilities.verified_backend.is_verified(),
             },
         })
     }
@@ -414,6 +493,7 @@ pub struct ExecutionDecision {
     network: NetworkPolicy,
     filesystem: FilesystemScope,
     limits: ResourceLimits,
+    requirements: IsolationRequirements,
     guarantees: EffectiveGuarantees,
 }
 
@@ -432,6 +512,9 @@ impl ExecutionDecision {
     }
     pub const fn resource_limits(self) -> ResourceLimits {
         self.limits
+    }
+    pub const fn requirements(self) -> IsolationRequirements {
+        self.requirements
     }
     pub const fn guarantees(self) -> EffectiveGuarantees {
         self.guarantees
@@ -636,6 +719,45 @@ mod tests {
             restricted,
             Err(PolicyError::DependencyAcquisitionUnavailable)
         );
+    }
+
+    #[test]
+    fn only_verified_capability_evidence_satisfies_policy() {
+        let requirements = SecurityPolicy::for_profile(SecurityProfile::Restricted).requirements();
+        for state in [
+            CapabilityState::Unavailable,
+            CapabilityState::Available,
+            CapabilityState::Activated,
+        ] {
+            let capabilities = BackendCapabilities::new(
+                state,
+                CapabilityState::Verified,
+                CapabilityState::Verified,
+                CapabilityState::Verified,
+                CapabilityState::Unavailable,
+                CapabilityState::Unavailable,
+            );
+            assert!(!capabilities.satisfies(requirements));
+            assert_eq!(
+                SecurityPolicy::for_profile(SecurityProfile::Restricted).authorize(
+                    ExternalOperation::CargoVerification,
+                    allow(),
+                    &capabilities,
+                ),
+                Err(PolicyError::MissingCapabilities(vec![
+                    Capability::NetworkIsolation
+                ]))
+            );
+        }
+        assert!(BackendCapabilities::new(
+            CapabilityState::Verified,
+            CapabilityState::Verified,
+            CapabilityState::Verified,
+            CapabilityState::Verified,
+            CapabilityState::Unavailable,
+            CapabilityState::Unavailable,
+        )
+        .satisfies(requirements));
     }
 
     #[test]
