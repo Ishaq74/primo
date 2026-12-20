@@ -70,8 +70,12 @@ pub struct IsolationRequirements {
 
 impl IsolationRequirements {
     pub const fn requires_backend(self) -> bool {
-        self.network || self.filesystem || self.process_tree || self.resources
-            || self.syscall_filter || self.verified_backend
+        self.network
+            || self.filesystem
+            || self.process_tree
+            || self.resources
+            || self.syscall_filter
+            || self.verified_backend
     }
 }
 
@@ -127,7 +131,14 @@ impl BackendCapabilities {
         syscall_filter: CapabilityState,
         verified_backend: CapabilityState,
     ) -> Self {
-        Self { network, filesystem, process_tree, resources, syscall_filter, verified_backend }
+        Self {
+            network,
+            filesystem,
+            process_tree,
+            resources,
+            syscall_filter,
+            verified_backend,
+        }
     }
 
     pub const fn state(self, capability: Capability) -> CapabilityState {
@@ -161,10 +172,20 @@ impl BackendCapabilities {
         syscall_filter: bool,
         verified_backend: bool,
     ) -> Self {
-        let state = |enabled| if enabled { CapabilityState::Verified } else { CapabilityState::Unavailable };
+        let state = |enabled| {
+            if enabled {
+                CapabilityState::Verified
+            } else {
+                CapabilityState::Unavailable
+            }
+        };
         Self::new(
-            state(network), state(filesystem), state(process_tree), state(resources),
-            state(syscall_filter), state(verified_backend),
+            state(network),
+            state(filesystem),
+            state(process_tree),
+            state(resources),
+            state(syscall_filter),
+            state(verified_backend),
         )
     }
 }
@@ -722,7 +743,9 @@ mod tests {
                     allow(),
                     &capabilities,
                 ),
-                Err(PolicyError::MissingCapabilities(vec![Capability::NetworkIsolation]))
+                Err(PolicyError::MissingCapabilities(vec![
+                    Capability::NetworkIsolation
+                ]))
             );
         }
         assert!(BackendCapabilities::new(
@@ -732,7 +755,8 @@ mod tests {
             CapabilityState::Verified,
             CapabilityState::Unavailable,
             CapabilityState::Unavailable,
-        ).satisfies(requirements));
+        )
+        .satisfies(requirements));
     }
 
     #[test]
