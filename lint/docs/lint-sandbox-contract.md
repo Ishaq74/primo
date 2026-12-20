@@ -141,3 +141,17 @@ The fake backend tests in this PR validate the broker contract and state transit
 ## 9. Explicit limitations
 
 No user-space sandbox can guarantee safety against kernel vulnerabilities, host compromise, privileged hostile host processes, hardware attacks, or flaws in the sandbox implementation itself. A backend also cannot claim that a process is safe merely because it runs in a namespace, AppContainer, Job Object, or App Sandbox. The security claim is the tested composition of controls and its stated threat assumptions.
+
+## 10. Primary platform references
+
+These upstream documents support the feasibility notes. They are design inputs, not proof that Primo has implemented or validated the mechanisms.
+
+- Linux namespaces: https://man7.org/linux/man-pages/man7/namespaces.7.html
+- Linux Landlock ABI and feature discovery: https://www.kernel.org/doc/html/latest/userspace-api/landlock.html
+- Linux seccomp filter and its explicit non-sandbox limitation: https://docs.kernel.org/userspace-api/seccomp_filter.html
+- Linux cgroup v2 controllers and process/resource limits: https://docs.kernel.org/admin-guide/cgroup-v2.html
+- Windows AppContainer isolation: https://learn.microsoft.com/en-us/windows/win32/secauthz/appcontainer-isolation
+- Windows Job Objects and process-tree/resource behavior: https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects
+- Apple App Sandbox and entitlements: https://developer.apple.com/documentation/security/app-sandbox
+- Apple sandboxed command-line helper inheritance: https://developer.apple.com/documentation/xcode/embedding-a-helper-tool-in-a-sandboxed-app
+- Deprecated macOS `sandbox-exec` manual: https://www.manpagez.com/man/1/sandbox-exec/
