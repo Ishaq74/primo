@@ -32,6 +32,12 @@ pub(crate) enum UnixEntryKind {
     Other,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct FileIdentity {
+    device: u64,
+    inode: u64,
+}
+
 #[derive(Debug)]
 pub(crate) struct Workspace {
     root: PathBuf,
@@ -527,7 +533,8 @@ impl Workspace {
         path: &Path,
         expected_content: &str,
         replacement: &str,
-    ) -> io::Result<()> {
+        expected_identity: Option<FileIdentity>,
+    ) -> io::Result<FileIdentity> {
         use std::{
             ffi::CString,
             os::{
@@ -557,6 +564,16 @@ impl Workspace {
             false,
         )?;
         let original_metadata = original.metadata()?;
+        let original_identity = FileIdentity {
+            device: original_metadata.dev(),
+            inode: original_metadata.ino(),
+        };
+        if expected_identity.is_some_and(|expected| expected != original_identity) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "source file identity changed since the previous fix operation",
+            ));
+        }
         if !original_metadata.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -652,10 +669,23 @@ impl Workspace {
                 return Err(error);
             }
         };
-        let latest_metadata = latest.metadata()?;
+        let latest_metadata = match latest.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                let _ = unlinkat_name(&directory, &temporary_name);
+                return Err(error);
+            }
+        };
+        let latest_content = match read_open_file(latest) {
+            Ok(content) => content,
+            Err(error) => {
+                let _ = unlinkat_name(&directory, &temporary_name);
+                return Err(error);
+            }
+        };
         if latest_metadata.dev() != original_metadata.dev()
             || latest_metadata.ino() != original_metadata.ino()
-            || read_open_file(latest)? != expected_content
+            || latest_content != expected_content
         {
             let _ = unlinkat_name(&directory, &temporary_name);
             return Err(io::Error::new(
@@ -663,6 +693,12 @@ impl Workspace {
                 "source was replaced or edited during fix preparation",
             ));
         }
+
+        let replacement_metadata = temporary.metadata()?;
+        let replacement_identity = FileIdentity {
+            device: replacement_metadata.dev(),
+            inode: replacement_metadata.ino(),
+        };
 
         // SAFETY: both names are single components relative to the same live
         // directory descriptor. renameat replaces the directory entry itself;
@@ -684,7 +720,7 @@ impl Workspace {
         // The file contents were synced before the atomic rename. A directory
         // sync is not uniformly supported across Unix filesystems, so this
         // operation does not claim power-loss durability.
-        Ok(())
+        Ok(replacement_identity)
     }
 
     /// Reads a regular source file through the pinned workspace root.
