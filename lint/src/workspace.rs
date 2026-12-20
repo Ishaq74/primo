@@ -21,7 +21,10 @@ use std::{
 };
 
 #[cfg(unix)]
-use std::{io::Write, sync::atomic::{AtomicU64, Ordering}};
+use std::{
+    io::Write,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use crate::limits::MAX_SOURCE_FILE_BYTES;
 
@@ -542,7 +545,10 @@ impl Workspace {
             ffi::CString,
             os::{
                 fd::{AsRawFd, FromRawFd, OwnedFd},
-                unix::{ffi::OsStrExt, fs::{MetadataExt, PermissionsExt}},
+                unix::{
+                    ffi::OsStrExt,
+                    fs::{MetadataExt, PermissionsExt},
+                },
             },
         };
 
@@ -558,7 +564,10 @@ impl Workspace {
             )
         })?;
         let file_name_c = CString::new(file_name.as_bytes()).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidInput, "replacement path contains a NUL byte")
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "replacement path contains a NUL byte",
+            )
         })?;
 
         let original = Self::open_unix_child(&directory, file_name, false)?;
@@ -606,11 +615,8 @@ impl Workspace {
 
         let temporary_name = loop {
             let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let candidate = CString::new(format!(
-                ".primo-fix-{}-{id}",
-                std::process::id()
-            ))
-            .expect("generated temporary name contains no NUL bytes");
+            let candidate = CString::new(format!(".primo-fix-{}-{id}", std::process::id()))
+                .expect("generated temporary name contains no NUL bytes");
             // SAFETY: directory is a live directory descriptor; candidate is
             // NUL-terminated; openat creates a new entry without following a
             // final symlink and fails if the name already exists.
@@ -917,7 +923,10 @@ mod tests {
             .unwrap();
 
         assert_eq!(fs::read_to_string(&path).unwrap(), "replacement");
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
     }
 
     #[cfg(unix)]
@@ -984,12 +993,7 @@ mod tests {
         fs::write(&path, "replacement").unwrap();
 
         let error = workspace
-            .replace_file_if_unchanged(
-                &path,
-                "replacement",
-                "original",
-                Some(identity),
-            )
+            .replace_file_if_unchanged(&path, "replacement", "original", Some(identity))
             .unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
