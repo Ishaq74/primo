@@ -594,6 +594,7 @@ struct PreparedFix {
     backup_directory: PathBuf,
     backup_path: PathBuf,
     original_content: String,
+    replacement_content: String,
     original_backed_up: bool,
     replacement_installed: bool,
 }
@@ -679,10 +680,30 @@ fn rollback_prepared_fixes(files: &mut [PreparedFix]) -> Vec<String> {
     let mut failures = Vec::new();
     for file in files.iter_mut().rev() {
         if file.replacement_installed {
+            let current_content = match fs::read_to_string(&file.path) {
+                Ok(content) => content,
+                Err(error) => {
+                    failures.push(format!(
+                        "cannot verify replacement {} before rollback: {error}; original remains at {}",
+                        file.path.display(),
+                        file.backup_path.display()
+                    ));
+                    continue;
+                }
+            };
+            if current_content != file.replacement_content {
+                failures.push(format!(
+                    "refusing to overwrite a concurrent edit at {}; original remains at {}",
+                    file.path.display(),
+                    file.backup_path.display()
+                ));
+                continue;
+            }
             if let Err(error) = fs::remove_file(&file.path) {
                 failures.push(format!(
-                    "cannot remove replacement {}: {error}",
-                    file.path.display()
+                    "cannot remove replacement {}: {error}; original remains at {}",
+                    file.path.display(),
+                    file.backup_path.display()
                 ));
                 continue;
             }
@@ -780,6 +801,7 @@ fn commit_staged_fixes(staged: Vec<(PathBuf, String, String, usize)>) -> Result<
             backup_directory,
             backup_path,
             original_content,
+            replacement_content: content,
             original_backed_up: false,
             replacement_installed: false,
         });
@@ -944,6 +966,7 @@ mod fix_transaction_tests {
             backup_directory: backup_directory.clone(),
             backup_path,
             original_content: "original".to_owned(),
+            replacement_content: "updated".to_owned(),
             original_backed_up: true,
             replacement_installed: true,
         }];
