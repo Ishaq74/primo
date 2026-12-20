@@ -126,6 +126,34 @@ The report contains a versioned schema, summary, diagnostics, and one result per
 
 `Diagnostic` fields are public for report construction and serialization. Callers constructing or deserializing diagnostics are responsible for preserving the data invariants: non-empty analyzer, rule identifier, and message; one-based non-zero line and column values when present; and a column only when a line is present. Diagnostics emitted by `LintEngine` satisfy these invariants.
 
+
+### Security policy model
+
+The library API separates the requested profile, caller permission, backend capabilities, and effective guarantees. The default request does not authorize external commands. The default network policy is deny; if the active backend cannot enforce that restriction, authorization fails closed.
+
+A local execution is intentionally unconfined: it uses the host filesystem permissions and has no sandbox guarantee. To opt in to that behavior, both execution and network access must be explicitly authorized:
+
+```rust
+use primo_lint::{
+    ExecutionPermission, LintEngine, LintRequest, NetworkPolicy, SecurityPolicy,
+    SecurityProfile,
+};
+
+let mut request = LintRequest::new(".");
+request.security_policy = SecurityPolicy::for_profile(SecurityProfile::Local)
+    .with_network_policy(NetworkPolicy::Allow);
+request.execution_permission = ExecutionPermission::Granted;
+
+let report = LintEngine::new().run(request)?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The previous public field `LintRequest::trust_cargo_execution` has been removed. Migrate it by replacing `true` with the explicit `execution_permission` and selecting a profile and network policy. This is an intentional API change: a boolean must not silently stand in for consent, network policy, and isolation.
+
+`restricted` requires verified network, workspace-filesystem, process-tree, and resource controls. `strict` additionally requires syscall filtering and a verified backend. No production sandbox backend is available yet, so both profiles currently refuse external execution even when the caller grants permission. The policy model does not claim that requested guarantees have been activated: the execution decision carries separately reported effective guarantees.
+
+Repository configuration cannot select a security profile, grant execution permission, allow network access, or weaken resource limits. These controls belong to the trusted caller and the future sandbox backend, not `.primo/lint.toml`.
+
 ## Finding model
 
 Finding kind and severity are independent.

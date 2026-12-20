@@ -90,8 +90,10 @@ impl BackendCapabilities {
         }
     }
 
-    /// Used only by a trusted in-crate backend after capability verification.
-    pub(crate) const fn verified(
+    /// Used only by policy unit tests; production backends will expose verified
+    /// capabilities through the sandbox contract introduced in the next stage.
+    #[cfg(test)]
+    const fn verified(
         network: bool,
         filesystem: bool,
         process_tree: bool,
@@ -303,7 +305,7 @@ impl SecurityPolicy {
         if r.syscall_filter && !capabilities.syscall_filter { missing.push(Capability::SyscallFilter); }
         if r.verified_backend && !capabilities.verified_backend { missing.push(Capability::VerifiedBackend); }
         if !missing.is_empty() {
-            if self.profile == SecurityProfile::Local && missing == [Capability::NetworkIsolation] {
+            if self.profile == SecurityProfile::Local && missing.len() == 1 && missing[0] == Capability::NetworkIsolation {
                 return Err(PolicyError::NetworkIsolationUnavailable);
             }
             return Err(PolicyError::MissingCapabilities(missing));
@@ -442,6 +444,33 @@ mod tests {
             .authorize(ExternalOperation::CargoVerification, allow(), &all_caps()).unwrap();
         assert!(strict.guarantees().syscall_filtered());
         assert!(strict.guarantees().backend_verified());
+    }
+
+    #[test]
+    fn all_profile_permission_and_capability_combinations_are_checked() {
+        for mask in 0_u8..64 {
+            let caps = BackendCapabilities::verified(
+                mask & 1 != 0, mask & 2 != 0, mask & 4 != 0,
+                mask & 8 != 0, mask & 16 != 0, mask & 32 != 0,
+            );
+            for profile in [SecurityProfile::Local, SecurityProfile::Restricted, SecurityProfile::Strict] {
+                let network = if profile == SecurityProfile::Local { NetworkPolicy::Allow } else { NetworkPolicy::Deny };
+                let policy = SecurityPolicy::for_profile(profile).with_network_policy(network);
+                let requirements = policy.requirements();
+                let expected = (!requirements.network || mask & 1 != 0)
+                    && (!requirements.filesystem || mask & 2 != 0)
+                    && (!requirements.process_tree || mask & 4 != 0)
+                    && (!requirements.resources || mask & 8 != 0)
+                    && (!requirements.syscall_filter || mask & 16 != 0)
+                    && (!requirements.verified_backend || mask & 32 != 0);
+                let granted = policy.authorize(ExternalOperation::CargoVerification, allow(), &caps);
+                assert_eq!(granted.is_ok(), expected, "profile={profile:?}, capability mask={mask}");
+                assert_eq!(
+                    policy.authorize(ExternalOperation::CargoVerification, ExecutionPermission::Denied, &caps),
+                    Err(PolicyError::PermissionRequired)
+                );
+            }
+        }
     }
 
     #[test]

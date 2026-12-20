@@ -571,6 +571,9 @@ fn run_cargo(
     decision: &ExecutionDecision,
     timeout_seconds: u64,
 ) -> std::io::Result<std::process::Output> {
+    if decision.operation() != ExternalOperation::CargoVerification {
+        return Err(std::io::Error::other("execution decision does not authorize Cargo verification"));
+    }
     debug_assert_eq!(decision.operation(), ExternalOperation::CargoVerification);
     let mut command = Command::new("cargo");
     command

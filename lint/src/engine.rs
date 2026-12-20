@@ -130,9 +130,11 @@ impl LintEngine {
         }
 
         let config = load_config(&request)?;
+        let policy_timeout_ceiling = request.security_policy.resource_limits().wall_time_seconds;
         let cargo_timeout_seconds = request
             .cargo_timeout_seconds
-            .unwrap_or(config.cargo_timeout_seconds);
+            .unwrap_or(config.cargo_timeout_seconds)
+            .min(policy_timeout_ceiling);
         if !(1..=600).contains(&cargo_timeout_seconds) {
             return Err(LintError::InvalidOptions(
                 "Cargo timeout must be between 1 and 600 seconds".to_owned(),
