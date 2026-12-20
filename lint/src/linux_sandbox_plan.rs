@@ -42,6 +42,7 @@ impl BindMount {
 pub(crate) enum MountPlanError {
     RelativeSource,
     RelativeDestination,
+    InvalidSourcePath,
     InvalidDestination,
     SourceIsSymlink,
     SourceIsNotDirectory,
@@ -58,8 +59,9 @@ impl MountPlan {
     /// Add one directory bind after validating its source and sandbox target.
     ///
     /// Sources are canonicalized once so the plan never retains caller-relative
-    /// spellings. This is validation, not race-free pinning: the backend must
-    /// still prevent source replacement between planning and mount activation.
+    /// spellings. Every path component is inspected without following a final
+    /// symlink; this rejects symlinked ancestors too. This is still not race-free
+    /// pinning: the backend must prevent replacement before mount activation.
     pub(crate) fn add(
         &mut self,
         source: &Path,
@@ -76,16 +78,7 @@ impl MountPlan {
             return Err(MountPlanError::InvalidDestination);
         }
 
-        let metadata = fs::symlink_metadata(source)
-            .map_err(|error| MountPlanError::SourceUnavailable(error.to_string()))?;
-        if metadata.file_type().is_symlink() {
-            return Err(MountPlanError::SourceIsSymlink);
-        }
-        if !metadata.is_dir() {
-            return Err(MountPlanError::SourceIsNotDirectory);
-        }
-        let source = fs::canonicalize(source)
-            .map_err(|error| MountPlanError::SourceUnavailable(error.to_string()))?;
+        let source = validate_source_directory(source)?;
 
         for existing in &self.mounts {
             if destination == existing.destination
@@ -115,6 +108,32 @@ impl MountPlan {
     pub(crate) fn is_empty(&self) -> bool {
         self.mounts.is_empty()
     }
+}
+
+fn validate_source_directory(source: &Path) -> Result<PathBuf, MountPlanError> {
+    let mut current = PathBuf::new();
+
+    for component in source.components() {
+        match component {
+            Component::RootDir => current.push(Path::new("/")),
+            Component::Normal(name) => current.push(name),
+            Component::CurDir | Component::ParentDir | Component::Prefix(_) => {
+                return Err(MountPlanError::InvalidSourcePath);
+            }
+        }
+
+        let metadata = fs::symlink_metadata(&current)
+            .map_err(|error| MountPlanError::SourceUnavailable(error.to_string()))?;
+        if metadata.file_type().is_symlink() {
+            return Err(MountPlanError::SourceIsSymlink);
+        }
+        if !metadata.is_dir() {
+            return Err(MountPlanError::SourceIsNotDirectory);
+        }
+    }
+
+    fs::canonicalize(source)
+        .map_err(|error| MountPlanError::SourceUnavailable(error.to_string()))
 }
 
 fn is_clean_destination(path: &Path) -> bool {
@@ -217,6 +236,22 @@ mod tests {
         assert_eq!(
             plan.add(&file, Path::new("/workspace"), MountAccess::ReadOnly),
             Err(MountPlanError::SourceIsNotDirectory)
+        );
+    }
+
+    #[test]
+    fn rejects_symlinked_ancestor_components() {
+        let parent = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let link = parent.path().join("linked-parent");
+        symlink(directory.path(), &link).unwrap();
+        let source = link.join("child");
+        fs::create_dir(&source).unwrap_err();
+
+        let mut plan = MountPlan::default();
+        assert_eq!(
+            plan.add(&link, Path::new("/workspace"), MountAccess::ReadOnly),
+            Err(MountPlanError::SourceIsSymlink)
         );
     }
 
