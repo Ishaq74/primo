@@ -869,7 +869,7 @@ mod tests {
         let workspace = Workspace::open(directory.path()).unwrap();
 
         workspace
-            .replace_file_if_unchanged(&path, "original", "replacement")
+            .replace_file_if_unchanged(&path, "original", "replacement", None)
             .unwrap();
 
         assert_eq!(fs::read_to_string(&path).unwrap(), "replacement");
@@ -885,7 +885,7 @@ mod tests {
         let workspace = Workspace::open(directory.path()).unwrap();
 
         let error = workspace
-            .replace_file_if_unchanged(&path, "analyzed version", "replacement")
+            .replace_file_if_unchanged(&path, "analyzed version", "replacement", None)
             .unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
@@ -906,7 +906,7 @@ mod tests {
         let workspace = Workspace::open(directory.path()).unwrap();
 
         assert!(workspace
-            .replace_file_if_unchanged(&path, "outside", "replacement")
+            .replace_file_if_unchanged(&path, "outside", "replacement", None)
             .is_err());
         assert_eq!(fs::read_to_string(&outside_path).unwrap(), "outside");
     }
