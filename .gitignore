@@ -1,3 +1,5 @@
 /target
+/lint/target
+/lint/fuzz/target
 /.primo
 *.tmp

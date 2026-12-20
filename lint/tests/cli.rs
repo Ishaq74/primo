@@ -43,7 +43,10 @@ fn cli_emits_versioned_json() {
 
 #[test]
 fn repository_readme_passes_enabled_markdown_rules() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("readme.md");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("lint package is nested under the repository root")
+        .join("readme.md");
     let output = primo()
         .arg("lint")
         .arg(path)
@@ -527,4 +530,19 @@ fn truncated_cargo_output_is_reported_as_partial_analysis() {
         .as_str()
         .unwrap()
         .contains("output was truncated"));
+}
+
+
+#[test]
+fn lint_module_readme_passes_enabled_markdown_rules() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("README.md");
+    let mut request = LintRequest::new(path);
+    request.selection = Selection::Markdown;
+    let report = LintEngine::new().run(request).unwrap();
+
+    assert!(
+        report.diagnostics.is_empty(),
+        "lint README has Markdown findings: {:?}",
+        report.diagnostics
+    );
 }

@@ -6,6 +6,7 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, T
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashSet},
+    panic::{catch_unwind, AssertUnwindSafe},
     fs,
     path::{Path, PathBuf},
 };
@@ -79,10 +80,20 @@ fn push_limited_diagnostic<F>(
 }
 
 pub fn analyze(path: &Path, source: &str, scan_root: &Path) -> MarkdownAnalysis {
-    let structure = parse_structure(source);
+    // Contain assertions from the third-party parser on malformed input.
+    let (structure, parser_failed) = match catch_unwind(AssertUnwindSafe(|| parse_structure(source))) {
+        Ok(structure) => (structure, false),
+        Err(_) => (Structure::default(), true),
+    };
     let fingerprint = source_fingerprint(source);
     let mut diagnostics = Vec::new();
     let mut incomplete = Vec::new();
+    if parser_failed {
+        incomplete.push(
+            "Markdown parser panicked on malformed input; structural Markdown checks were skipped"
+                .to_owned(),
+        );
+    }
     let mut fragment_cache: BTreeMap<PathBuf, Option<Vec<String>>> = BTreeMap::new();
 
     let mut previous_level = 0_u8;

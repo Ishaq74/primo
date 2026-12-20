@@ -10,9 +10,10 @@ Primo Lint has separate libFuzzer targets for the public Markdown and Rust analy
 
 ## Run locally
 
-From the repository root:
+From the repository root, enter the self-contained lint component first:
 
 ```bash
+cd lint
 cargo +nightly fuzz run fuzz_markdown
 cargo +nightly fuzz run fuzz_rust
 ```
@@ -24,7 +25,7 @@ cargo +nightly fuzz run fuzz_markdown -- -max_total_time=120 -max_len=1048576 -t
 cargo +nightly fuzz run fuzz_rust -- -max_total_time=120 -max_len=1048576 -timeout=5
 ```
 
-LibFuzzer stores generated corpus entries and crash artifacts below `fuzz/corpus/<target>` and `fuzz/artifacts/<target>`. Preserve and review minimized crash inputs as regression fixtures before fixing a discovered bug. Do not discard a reproducible crash without recording its cause and regression coverage.
+LibFuzzer stores generated corpus entries and crash artifacts below `lint/fuzz/corpus/<target>` and `lint/fuzz/artifacts/<target>`. Preserve and review minimized crash inputs as regression fixtures before fixing a discovered bug. Do not discard a reproducible crash without recording its cause and regression coverage.
 
 ## CI policy
 

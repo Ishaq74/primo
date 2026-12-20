@@ -191,7 +191,7 @@ Directory discovery stops with an explicit error after 100,000 entries. Markdown
 Run the reproducible large-Markdown benchmark with:
 
 ```bash
-cargo bench --locked --bench lint_scale
+cargo bench --locked --package primo-lint --bench lint_scale
 ```
 
 It analyzes a generated document containing 10,000 headings, performs one warm-up iteration, and reports the median of ten measured runs. The benchmark reports measurements rather than enforcing a machine-dependent time threshold. Compare results on the same hardware, toolchain, and build profile; do not treat one machine's result as a universal performance guarantee.
@@ -207,4 +207,4 @@ Warnings do not block by default. Use `--deny warnings` in CI when warnings must
 
 ## Fuzz testing
 
-The public Markdown and Rust analysis paths have dedicated libFuzzer targets. See [the fuzzing guide](lint-fuzzing.md) for local commands, corpus handling, and the bounded weekly CI campaign.
+The public Markdown and Rust analysis paths have dedicated libFuzzer targets. If the third-party Markdown parser panics on malformed input, Primo contains the panic at the parser boundary and marks that file's Markdown analysis as partial rather than terminating the process. See [the fuzzing guide](lint-fuzzing.md) for local commands, corpus handling, and the bounded weekly CI campaign.

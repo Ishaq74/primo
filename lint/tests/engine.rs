@@ -597,7 +597,7 @@ fn markdown_control_characters_do_not_panic_the_parser_or_shift_offsets() {
         0x0d, 0xb6, 0x20, 0x0a, 0x5b, 0x5e, 0x5e, 0x20, 0x5d, 0x3a, 0x00, 0x00, 0x0d, 0x05, 0x0d,
         0x05, 0x0d, 0xb6, 0x20, 0x0a,
     ];
-    bytes.extend_from_slice(b"\n# Stable heading\n");
+    bytes.extend_from_slice(b"\n# Stable heading\n### Skipped level\n");
     let source = String::from_utf8_lossy(&bytes).into_owned();
     fs::write(&path, source).unwrap();
 
@@ -611,13 +611,44 @@ fn markdown_control_characters_do_not_panic_the_parser_or_shift_offsets() {
         .find(|analyzer| analyzer.analyzer == "markdown")
         .unwrap();
     assert_eq!(markdown.status, AnalyzerStatus::Completed);
-    assert!(report.diagnostics.iter().any(|diagnostic| {
-        diagnostic.rule_id == "MD001"
-            || diagnostic.rule_id == "MD022"
-            || diagnostic.rule_id == "MD047"
-    }));
+    assert!(report
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.rule_id == "MD001"));
     assert!(report.diagnostics.iter().all(|diagnostic| {
         diagnostic.line.is_none_or(|line| line > 0)
             && diagnostic.column.is_none_or(|column| column > 0)
     }));
+}
+
+
+#[test]
+fn markdown_parser_panics_are_contained_and_reported_as_partial() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("parser-panic.md");
+    let bytes = [
+        0xa8, 0xa8, 0xa8, 0xa8, 0xa8, 0xa8, 0xa8, 0xa8, 0xa8, 0xa8, 0xa8,
+        0xa8, 0xa8, 0xa8, 0xa8, 0xa8, 0xa8, 0xa8, 0xa8, 0xa8, 0xa8, 0x3e, 0x0a,
+        0x3e, 0x1a, 0x79, 0x00, 0x0a, 0x3e, 0x1e, 0x3a, 0x79, 0x00, 0x0a, 0x3e,
+        0x1e, 0x79, 0x00, 0x00, 0x00, 0x60, 0x3e, 0x0a, 0x3e, 0x1a, 0x79, 0x00,
+        0x0a, 0x3e, 0x1e, 0x3a, 0x79, 0x00, 0x0a, 0x3e, 0x1e, 0x79, 0x00, 0x00,
+        0x00, 0x60, 0xe8,
+    ];
+    let source = String::from_utf8_lossy(&bytes);
+    fs::write(&path, source.as_bytes()).unwrap();
+
+    let mut request = LintRequest::new(&path);
+    request.selection = Selection::Markdown;
+    let report = LintEngine::new().run(request).unwrap();
+
+    let markdown = report
+        .analyzers
+        .iter()
+        .find(|analyzer| analyzer.analyzer == "markdown")
+        .unwrap();
+    assert_eq!(markdown.status, AnalyzerStatus::Partial);
+    assert!(markdown
+        .message
+        .as_deref()
+        .is_some_and(|message| message.contains("parser panicked")));
 }

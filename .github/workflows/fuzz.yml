@@ -5,9 +5,9 @@ on:
     branches: [main]
     # Keep fuzzing coupled to changes in the public analyzer paths.
     paths:
-      - 'fuzz/**'
-      - 'src/markdown.rs'
-      - 'src/engine.rs'
+      - 'lint/fuzz/**'
+      - 'lint/src/markdown.rs'
+      - 'lint/src/engine.rs'
       - '.github/workflows/fuzz.yml'
   workflow_dispatch:
   schedule:
@@ -33,3 +33,4 @@ jobs:
         run: cargo install cargo-fuzz --locked
       - name: Run bounded fuzz campaign
         run: cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=120 -max_len=1048576 -timeout=5 -rss_limit_mb=4096
+        working-directory: lint

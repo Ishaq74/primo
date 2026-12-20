@@ -112,6 +112,8 @@ Le système doit distinguer :
 
 Une préférence ne doit pas être présentée comme une erreur technique.
 
+L'implémentation est isolée dans [`lint/`](lint/README.md), avec son code, ses tests, sa documentation, ses benchmarks et ses cibles de fuzzing. Depuis la racine du dépôt, elle s'exécute avec `cargo run --manifest-path lint/Cargo.toml -- lint`.
+
 ### 4.2. Documentation
 
 Gestion et exploitation des connaissances techniques.

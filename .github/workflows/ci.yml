@@ -49,4 +49,4 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run reproducible scale benchmark
-        run: cargo bench --locked --bench lint_scale
+        run: cargo bench --locked --package primo-lint --bench lint_scale
