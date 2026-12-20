@@ -691,7 +691,7 @@ impl Workspace {
             temporary.sync_all()
         })();
         if let Err(error) = stage_result {
-            let _ = unlinkat_name(&directory, &temporary_name);
+            let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
             return Err(error);
         }
 
@@ -747,6 +747,7 @@ impl Workspace {
         if FileIdentity::from_metadata(&named_temporary_metadata) != replacement_identity
             || named_temporary_content != replacement
         {
+            let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "temporary fix file changed before installation",
@@ -900,6 +901,38 @@ fn read_open_file(mut file: File) -> io::Result<String> {
         ));
     }
     String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+#[cfg(unix)]
+fn unlinkat_if_same_file(
+    directory: &File,
+    name: &std::ffi::CStr,
+    opened_file: &File,
+) -> io::Result<()> {
+    use std::{
+        os::fd::AsRawFd,
+        os::unix::ffi::OsStrExt,
+    };
+
+    let expected = FileIdentity::from_metadata(&opened_file.metadata()?);
+    let named_file = Workspace::open_unix_child(
+        directory,
+        std::ffi::OsStr::from_bytes(name.to_bytes()),
+        false,
+    )?;
+    if FileIdentity::from_metadata(&named_file.metadata()?) != expected {
+        return Ok(());
+    }
+
+    // SAFETY: the name was just opened without following symlinks and matched
+    // the still-open temporary file's identity; unlinkat removes only that
+    // directory entry and never follows a link.
+    let result = unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) };
+    if result < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(unix)]
