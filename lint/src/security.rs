@@ -700,6 +700,42 @@ mod tests {
     }
 
     #[test]
+    fn only_verified_capability_evidence_satisfies_policy() {
+        let requirements = SecurityPolicy::for_profile(SecurityProfile::Restricted).requirements();
+        for state in [
+            CapabilityState::Unavailable,
+            CapabilityState::Available,
+            CapabilityState::Activated,
+        ] {
+            let capabilities = BackendCapabilities::new(
+                state,
+                CapabilityState::Verified,
+                CapabilityState::Verified,
+                CapabilityState::Verified,
+                CapabilityState::Unavailable,
+                CapabilityState::Unavailable,
+            );
+            assert!(!capabilities.satisfies(requirements));
+            assert_eq!(
+                SecurityPolicy::for_profile(SecurityProfile::Restricted).authorize(
+                    ExternalOperation::CargoVerification,
+                    allow(),
+                    &capabilities,
+                ),
+                Err(PolicyError::MissingCapabilities(vec![Capability::NetworkIsolation]))
+            );
+        }
+        assert!(BackendCapabilities::new(
+            CapabilityState::Verified,
+            CapabilityState::Verified,
+            CapabilityState::Verified,
+            CapabilityState::Verified,
+            CapabilityState::Unavailable,
+            CapabilityState::Unavailable,
+        ).satisfies(requirements));
+    }
+
+    #[test]
     fn invalid_resource_limits_are_rejected() {
         let limits = ResourceLimits {
             wall_time_seconds: 0,
