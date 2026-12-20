@@ -64,6 +64,14 @@ The source workspace remains read-only during Cargo verification. Cargo's target
 
 The backend must not infer that a path is safe from string prefix checks alone. Bind sources must be opened/validated against the intended workspace/toolchain roots, and symlink/reparse/mount behavior must be included in the filesystem threat tests.
 
+### Offline dependency snapshot
+
+The current broker creates a fresh temporary `CARGO_HOME` and explicitly disables Cargo networking during verification. That is a useful isolation property, but it means a restricted execution cannot assume that dependencies are already cached: the new home starts empty. A sandbox implementation must not silently re-enable network access or copy an ambient mutable Cargo cache into the sandbox.
+
+The initial restricted contract will therefore accept only an explicit, prepared dependency snapshot (for example, a vendored source tree or a separately prepared registry cache with a verifiable manifest). The snapshot is mounted read-only. Dependency acquisition remains a separate operation and is not performed by the restricted backend. If the required locked dependencies are absent from the snapshot, Cargo verification fails with a specific “dependency snapshot incomplete” result; Primo must not fall back to online Cargo. A later design may add a separately authorized acquisition workflow, but that is not part of this backend.
+
+This also makes the trust boundary explicit: dependency bytes are inputs to analysis, not trusted code. Build scripts and proc macros still execute only inside the same isolation boundary as the rest of Cargo verification.
+
 ## 4. Resource limits and support gates
 
 A backend may report `ResourceLimits::Verified` only when every limit represented by the selected profile is actually enforced. `RLIMIT_FSIZE` is a per-file bound, not an aggregate disk quota; `CARGO_NET_OFFLINE` is not network isolation; a cgroup namespace is not a resource controller; and killing the direct child is not proof that descendants are gone.
