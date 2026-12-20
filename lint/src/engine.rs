@@ -21,6 +21,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(unix)]
+use std::{fs, io::Write};
+
 #[cfg(not(unix))]
 use std::{
     fs::{self, OpenOptions},
@@ -553,9 +556,75 @@ fn commit_staged_fixes(
     workspace: &Workspace,
 ) -> Result<usize, LintError> {
     let count = staged.iter().map(|(_, _, _, edits)| *edits).sum();
+    let backup_directory = tempfile::Builder::new()
+        .prefix("primo-fix-backup-")
+        .tempdir()
+        .map_err(|error| {
+            LintError::FixApplication(format!("cannot create private fix backup directory: {error}"))
+        })?;
+    let mut backup_paths = Vec::with_capacity(staged.len());
+
+    // Preserve every original source before the first workspace write. The
+    // private temporary directory remains if rollback cannot safely complete
+    // or the process is forcibly interrupted.
+    for (path, original, _, _) in &staged {
+        let relative = workspace.relative_path(path).map_err(|error| {
+            LintError::FixApplication(format!(
+                "cannot prepare recovery copy for {}: {error}",
+                path.display()
+            ))
+        })?;
+        if relative.as_os_str().is_empty() {
+            return Err(LintError::FixApplication(
+                "cannot create a recovery copy for the workspace root".to_owned(),
+            ));
+        }
+        let backup_path = backup_directory.path().join(relative);
+        let parent = backup_path.parent().ok_or_else(|| {
+            LintError::FixApplication(format!(
+                "cannot determine recovery directory for {}",
+                path.display()
+            ))
+        })?;
+        fs::create_dir_all(parent).map_err(|error| {
+            LintError::FixApplication(format!(
+                "cannot create recovery directory for {}: {error}",
+                path.display()
+            ))
+        })?;
+        let mut backup_file = {
+            use std::os::unix::fs::OpenOptionsExt;
+
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&backup_path)
+                .map_err(|error| {
+                    LintError::FixApplication(format!(
+                        "cannot save recovery copy for {}: {error}",
+                        path.display()
+                    ))
+                })?
+        };
+        backup_file.write_all(original.as_bytes()).map_err(|error| {
+            LintError::FixApplication(format!(
+                "cannot write recovery copy for {}: {error}",
+                path.display()
+            ))
+        })?;
+        backup_file.sync_all().map_err(|error| {
+            LintError::FixApplication(format!(
+                "cannot sync recovery copy for {}: {error}",
+                path.display()
+            ))
+        })?;
+        backup_paths.push((path.clone(), backup_path));
+    }
+
     let mut applied: Vec<(PathBuf, String, String, FileIdentity)> = Vec::new();
 
-    for (path, original, updated, _) in staged {
+    for (index, (path, original, updated, _)) in staged.into_iter().enumerate() {
         match workspace.replace_file_if_unchanged(&path, &original, &updated, None) {
             Ok(identity) => applied.push((path, original, updated, identity)),
             Err(error) => {
@@ -569,16 +638,45 @@ fn commit_staged_fixes(
                         applied_original,
                         Some(*identity),
                     ) {
+                        let backup_path = backup_paths
+                            .iter()
+                            .find(|(candidate, _)| candidate == applied_path)
+                            .map(|(_, backup)| backup);
                         rollback_failures.push(format!(
-                            "cannot restore {} after a later fix failed: {rollback_error}",
-                            applied_path.display()
+                            "cannot restore {}: {rollback_error}; recovery copy: {}",
+                            applied_path.display(),
+                            backup_path.map_or_else(
+                                || "<unavailable>".to_owned(),
+                                |path| path.display().to_string()
+                            )
                         ));
                     }
                 }
+
+                let current_is_original = workspace
+                    .read_to_string(&path)
+                    .is_ok_and(|current| current == original);
+                if !current_is_original {
+                    rollback_failures.push(format!(
+                        "the current file {} differs from its analyzed snapshot; recovery copy: {}",
+                        path.display(),
+                        backup_paths[index].1.display()
+                    ));
+                }
+
+                let recovery_location = if rollback_failures.is_empty() {
+                    String::new()
+                } else {
+                    let retained = backup_directory.keep();
+                    format!(
+                        "; recovery snapshots retained at {} ({})",
+                        retained.display(),
+                        rollback_failures.join("; ")
+                    )
+                };
                 return Err(LintError::FixApplication(format!(
-                    "cannot apply fix to {}: {error}{}",
-                    path.display(),
-                    format_rollback_failures(&rollback_failures)
+                    "cannot apply fix to {}: {error}{recovery_location}",
+                    path.display()
                 )));
             }
         }
