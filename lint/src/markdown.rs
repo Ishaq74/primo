@@ -2,6 +2,7 @@ use crate::limits::{MAX_DIAGNOSTICS_PER_ANALYZER, MAX_SOURCE_FILE_BYTES};
 use crate::model::{
     source_fingerprint, Diagnostic, FindingKind, Fix, FixSafety, Severity, TextEdit,
 };
+use crate::workspace::Workspace;
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::{
     borrow::Cow,
@@ -79,7 +80,12 @@ fn push_limited_diagnostic<F>(
     }
 }
 
-pub fn analyze(path: &Path, source: &str, scan_root: &Path) -> MarkdownAnalysis {
+pub fn analyze(
+    path: &Path,
+    source: &str,
+    scan_root: &Path,
+    workspace: &Workspace,
+) -> MarkdownAnalysis {
     // Contain assertions from the third-party parser on malformed input.
     let (structure, parser_failed) =
         match catch_unwind(AssertUnwindSafe(|| parse_structure(source))) {
@@ -427,6 +433,7 @@ pub fn analyze(path: &Path, source: &str, scan_root: &Path) -> MarkdownAnalysis 
             &link.destination,
             &headings,
             scan_root,
+            workspace,
             &mut incomplete,
             &mut fragment_cache,
         ) {
@@ -793,6 +800,7 @@ fn validate_local_link(
     destination: &str,
     current_headings: &[String],
     scan_root: &Path,
+    workspace: &Workspace,
     incomplete: &mut Vec<String>,
     fragment_cache: &mut BTreeMap<PathBuf, Option<Vec<String>>>,
 ) -> Option<String> {
@@ -855,17 +863,19 @@ fn validate_local_link(
         }
 
         if !fragment_cache.contains_key(&target) {
-            if fs::metadata(&target).is_ok_and(|metadata| metadata.len() > MAX_SOURCE_FILE_BYTES) {
-                incomplete.push(format!(
-                    "fragment target exceeds the {} MiB analysis limit: {}",
-                    MAX_SOURCE_FILE_BYTES / (1024 * 1024),
-                    target.display()
-                ));
-                fragment_cache.insert(target.clone(), None);
-                return None;
-            }
-            let headings = match fs::read_to_string(&target) {
+            let headings = match workspace.read_to_string(&target) {
                 Ok(text) => Some(heading_slugs(&parse_structure(&text).headings)),
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::InvalidData
+                        && error.to_string().contains("analysis limit") =>
+                {
+                    incomplete.push(format!(
+                        "fragment target exceeds the {} MiB analysis limit: {}",
+                        MAX_SOURCE_FILE_BYTES / (1024 * 1024),
+                        target.display()
+                    ));
+                    None
+                }
                 Err(error) => {
                     incomplete.push(format!(
                         "could not validate fragment in {}: {error}",

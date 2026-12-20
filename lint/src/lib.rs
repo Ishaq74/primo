@@ -9,6 +9,7 @@ mod model;
 mod rules;
 mod rust;
 mod security;
+mod workspace;
 
 pub use engine::{LintEngine, LintRequest, Selection};
 pub use model::{
