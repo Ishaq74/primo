@@ -684,6 +684,7 @@ impl Workspace {
         // The file contents were synced before the atomic rename. A directory
         // sync is not uniformly supported across Unix filesystems, so this
         // operation does not claim power-loss durability.
+        Ok(())
     }
 
     /// Reads a regular source file through the pinned workspace root.
