@@ -356,6 +356,85 @@ impl Workspace {
         Ok(names)
     }
 
+    /// Returns whether a regular file or directory exists at a workspace path.
+    ///
+    /// Symlinks and special files are deliberately treated as absent. Unix
+    /// metadata is obtained relative to the pinned directory handle, never by
+    /// resolving the candidate through the process working directory.
+    pub(crate) fn exists(&self, path: &Path) -> io::Result<bool> {
+        self.entry_kind(path).map(|kind| kind.is_some())
+    }
+
+    /// Returns whether a real, non-symlink directory exists at a workspace path.
+    pub(crate) fn is_dir(&self, path: &Path) -> io::Result<bool> {
+        #[cfg(unix)]
+        {
+            Ok(self.entry_kind(path)? == Some(UnixEntryKind::Directory))
+        }
+        #[cfg(not(unix))]
+        {
+            let relative = self.relative_path(path)?;
+            let candidate = self.root.join(relative);
+            match fs::symlink_metadata(candidate) {
+                Ok(metadata) => Ok(!metadata.file_type().is_symlink() && metadata.is_dir()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(error),
+            }
+        }
+    }
+
+    /// Checks lexical containment without following filesystem links.
+    pub(crate) fn contains_path(&self, path: &Path) -> bool {
+        self.relative_path(path).is_ok()
+    }
+
+    #[cfg(unix)]
+    fn entry_kind(&self, path: &Path) -> io::Result<Option<UnixEntryKind>> {
+        let relative = self.relative_path(path)?;
+        if relative.as_os_str().is_empty() {
+            return Ok(Some(UnixEntryKind::Directory));
+        }
+        let parent = relative.parent().unwrap_or_else(|| Path::new(""));
+        let directory = match self.open_unix_directory_relative(parent) {
+            Ok(directory) => directory,
+            Err(error) if error.kind() == io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ELOOP) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        let name = relative.file_name().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "workspace path must identify an entry")
+        })?;
+        match Self::classify_unix_child(&directory, name) {
+            Ok(kind) if kind != UnixEntryKind::Other => Ok(Some(kind)),
+            Ok(_) => Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ELOOP) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn entry_kind(&self, path: &Path) -> io::Result<Option<()>> {
+        let relative = self.relative_path(path)?;
+        let candidate = self.root.join(relative);
+        match fs::symlink_metadata(candidate) {
+            Ok(metadata) if !metadata.file_type().is_symlink()
+                && (metadata.is_file() || metadata.is_dir()) =>
+            {
+                Ok(Some(()))
+            }
+            Ok(_) => Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Reads a regular source file through the pinned workspace root.
     ///
     /// The input may be absolute (as returned by current discovery) or
