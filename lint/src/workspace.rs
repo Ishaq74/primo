@@ -42,6 +42,26 @@ pub(crate) enum UnixEntryKind {
 pub(crate) struct FileIdentity {
     device: u64,
     inode: u64,
+    owner: u32,
+    group: u32,
+    mode: u32,
+    links: u64,
+}
+
+#[cfg(unix)]
+impl FileIdentity {
+    fn from_metadata(metadata: &fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            owner: metadata.uid(),
+            group: metadata.gid(),
+            mode: metadata.mode(),
+            links: metadata.nlink(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -572,10 +592,7 @@ impl Workspace {
 
         let original = Self::open_unix_child(&directory, file_name, false)?;
         let original_metadata = original.metadata()?;
-        let original_identity = FileIdentity {
-            device: original_metadata.dev(),
-            inode: original_metadata.ino(),
-        };
+        let original_identity = FileIdentity::from_metadata(&original_metadata);
         if expected_identity.is_some_and(|expected| expected != original_identity) {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -702,8 +719,7 @@ impl Workspace {
                 return Err(error);
             }
         };
-        if latest_metadata.dev() != original_metadata.dev()
-            || latest_metadata.ino() != original_metadata.ino()
+        if FileIdentity::from_metadata(&latest_metadata) != original_identity
             || latest_content != expected_content
         {
             let _ = unlinkat_name(&directory, &temporary_name);
@@ -720,18 +736,14 @@ impl Workspace {
                 return Err(error);
             }
         };
-        let replacement_identity = FileIdentity {
-            device: replacement_metadata.dev(),
-            inode: replacement_metadata.ino(),
-        };
+        let replacement_identity = FileIdentity::from_metadata(&replacement_metadata);
         let named_temporary = Self::open_unix_child(
             &directory,
             std::ffi::OsStr::from_bytes(temporary_name.as_bytes()),
             false,
         )?;
         let named_temporary_metadata = named_temporary.metadata()?;
-        if named_temporary_metadata.dev() != replacement_identity.device
-            || named_temporary_metadata.ino() != replacement_identity.inode
+        if FileIdentity::from_metadata(&named_temporary_metadata) != replacement_identity
         {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -758,8 +770,7 @@ impl Workspace {
 
         let installed = Self::open_unix_child(&directory, file_name, false)?;
         let installed_metadata = installed.metadata()?;
-        if installed_metadata.dev() != replacement_identity.device
-            || installed_metadata.ino() != replacement_identity.inode
+        if FileIdentity::from_metadata(&installed_metadata) != replacement_identity
         {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
