@@ -560,7 +560,9 @@ fn commit_staged_fixes(
         .prefix("primo-fix-backup-")
         .tempdir()
         .map_err(|error| {
-            LintError::FixApplication(format!("cannot create private fix backup directory: {error}"))
+            LintError::FixApplication(format!(
+                "cannot create private fix backup directory: {error}"
+            ))
         })?;
     let mut backup_paths = Vec::with_capacity(staged.len());
 
