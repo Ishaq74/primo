@@ -150,21 +150,6 @@ impl SandboxAssessment {
             && self.activated.is_subset_of(self.available)
     }
 
-    pub(crate) const fn from_backend(
-        backend_id: &'static str,
-        requested: IsolationRequirements,
-        available: CapabilitySet,
-        activated: CapabilitySet,
-        verified: CapabilitySet,
-    ) -> Self {
-        Self {
-            backend_id: Some(backend_id),
-            requested,
-            available,
-            activated,
-            verified,
-        }
-    }
 
     #[cfg(test)]
     pub(crate) const fn for_test(
@@ -290,8 +275,7 @@ mod tests {
     impl SandboxBackend for VerifiedFakeBackend {
         fn assess(&self, request: SandboxRequest) -> SandboxAssessment {
             let verified = CapabilitySet::for_requirements(request.requirements());
-            SandboxAssessment::from_backend(
-                "fake-verified",
+            SandboxAssessment::for_test(
                 request.requirements(),
                 verified,
                 verified,
