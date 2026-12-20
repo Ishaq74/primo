@@ -910,6 +910,52 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn rollback_identity_rejects_a_same_content_replacement() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("README.md");
+        let previous = directory.path().join("previous.md");
+        fs::write(&path, "original").unwrap();
+        let workspace = Workspace::open(directory.path()).unwrap();
+
+        let identity = workspace
+            .replace_file_if_unchanged(&path, "original", "replacement", None)
+            .unwrap();
+        fs::rename(&path, &previous).unwrap();
+        fs::write(&path, "replacement").unwrap();
+
+        let error = workspace
+            .replace_file_if_unchanged(
+                &path,
+                "replacement",
+                "original",
+                Some(identity),
+            )
+            .unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "replacement");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_refuses_files_with_multiple_hard_links() {
+        use std::fs::hard_link;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("README.md");
+        let alias = directory.path().join("alias.md");
+        fs::write(&path, "original").unwrap();
+        hard_link(&path, &alias).unwrap();
+        let workspace = Workspace::open(directory.path()).unwrap();
+
+        assert!(workspace
+            .replace_file_if_unchanged(&path, "original", "replacement", None)
+            .is_err());
+        assert_eq!(fs::read_to_string(&alias).unwrap(), "original");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn replacement_refuses_a_symlink_target() {
         use std::os::unix::fs::symlink;
 
