@@ -268,8 +268,7 @@ mod tests {
 
         let error = workspace.read_to_string(&discovered[0]).unwrap_err();
         assert!(
-            error.raw_os_error() == Some(libc::ELOOP)
-                || error.kind() == io::ErrorKind::NotFound,
+            error.raw_os_error() == Some(libc::ELOOP) || error.kind() == io::ErrorKind::NotFound,
             "expected the replaced directory component to be refused, got: {error}"
         );
         assert_eq!(
