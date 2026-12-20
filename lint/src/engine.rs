@@ -11,9 +11,11 @@ use crate::{
     rules::find_rule,
     rust,
     security::{BackendCapabilities, ExecutionPermission, ExternalOperation, SecurityPolicy},
-    workspace::{FileIdentity, Workspace},
+    workspace::Workspace,
 };
 use serde::Deserialize;
+#[cfg(unix)]
+use crate::workspace::FileIdentity;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -883,7 +885,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
 #[cfg(all(test, not(unix)))]
 mod fix_transaction_tests {
     use super::*;
