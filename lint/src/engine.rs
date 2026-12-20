@@ -1,5 +1,3 @@
-#[cfg(unix)]
-use crate::{limits::MAX_FIX_BACKUP_BYTES, workspace::FileIdentity};
 use crate::{
     custom::{self, CustomRule},
     discovery::discover_files_in_workspace,
@@ -15,6 +13,8 @@ use crate::{
     security::{BackendCapabilities, ExecutionPermission, ExternalOperation, SecurityPolicy},
     workspace::Workspace,
 };
+#[cfg(unix)]
+use crate::{limits::MAX_FIX_BACKUP_BYTES, workspace::FileIdentity};
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -578,8 +578,8 @@ fn commit_staged_fixes(
     // private temporary directory remains if rollback cannot safely complete
     // or the process is forcibly interrupted.
     for (path, original, _, _) in &staged {
-        total_backup_bytes = next_fix_backup_size(total_backup_bytes, original.len())
-            .ok_or_else(|| {
+        total_backup_bytes =
+            next_fix_backup_size(total_backup_bytes, original.len()).ok_or_else(|| {
                 LintError::FixApplication(format!(
                     "recovery snapshots exceed the {} MiB transaction limit",
                     MAX_FIX_BACKUP_BYTES / (1024 * 1024)
@@ -1132,7 +1132,10 @@ mod fix_transaction_tests {
 
     #[test]
     fn recovery_snapshot_budget_is_checked_without_overflow() {
-        assert_eq!(next_fix_backup_size(MAX_FIX_BACKUP_BYTES - 1, 1), Some(MAX_FIX_BACKUP_BYTES));
+        assert_eq!(
+            next_fix_backup_size(MAX_FIX_BACKUP_BYTES - 1, 1),
+            Some(MAX_FIX_BACKUP_BYTES)
+        );
         assert_eq!(next_fix_backup_size(MAX_FIX_BACKUP_BYTES, 1), None);
         assert_eq!(next_fix_backup_size(u64::MAX, 1), None);
     }
