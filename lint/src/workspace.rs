@@ -522,8 +522,8 @@ impl Workspace {
         }
     }
 
-    /// Atomically replaces a regular file only if it is still the file
-    /// that was analyzed and its contents are unchanged.
+    /// Atomically replaces a regular file only if its contents still match
+    /// the analyzed snapshot and its identity stays stable during preparation.
     ///
     /// The temporary file is created in the same opened parent directory, so
     /// the final rename stays on one filesystem and never resolves a path
