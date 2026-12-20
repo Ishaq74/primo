@@ -188,7 +188,6 @@ pub fn analyze(files: &[PathBuf], rules: &[CustomRule], workspace: &Workspace) -
     }
 }
 
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -203,7 +202,11 @@ mod tests {
         let safe = root.path().join("src/safe.rs");
         let escaped = root.path().join("src/escaped.rs");
         fs::write(&safe, "fn safe() { forbidden(); }").unwrap();
-        fs::write(outside.path().join("outside.rs"), "fn outside() { forbidden(); }").unwrap();
+        fs::write(
+            outside.path().join("outside.rs"),
+            "fn outside() { forbidden(); }",
+        )
+        .unwrap();
         symlink(outside.path().join("outside.rs"), &escaped).unwrap();
 
         let workspace = Workspace::open(root.path()).unwrap();
