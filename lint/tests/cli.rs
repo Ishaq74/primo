@@ -308,7 +308,7 @@ fn cargo_execution_is_skipped_by_default_for_manifest_projects() {
     assert!(rust["message"]
         .as_str()
         .unwrap()
-        .contains("--trust-cargo-execution"));
+        .contains("not explicitly authorized"));
 }
 
 #[cfg(unix)]
@@ -337,6 +337,7 @@ fn missing_cargo_executable_is_reported_as_failed_analysis() {
         .arg("--format")
         .arg("json")
         .arg("--trust-cargo-execution")
+        .arg("--allow-network")
         .env("PATH", &empty_path)
         .output()
         .unwrap();
@@ -391,6 +392,7 @@ fn failed_cargo_process_is_reported_without_becoming_a_source_finding() {
         .arg("--format")
         .arg("json")
         .arg("--trust-cargo-execution")
+        .arg("--allow-network")
         .env("PATH", &fake_bin)
         .output()
         .unwrap();
@@ -443,6 +445,7 @@ fn cargo_processes_are_terminated_when_the_configured_deadline_expires() {
         .arg("--format")
         .arg("json")
         .arg("--trust-cargo-execution")
+        .arg("--allow-network")
         .arg("--cargo-timeout-seconds")
         .arg("1")
         .env("PATH", path)
@@ -512,6 +515,7 @@ fn truncated_cargo_output_is_reported_as_partial_analysis() {
         .arg("--format")
         .arg("json")
         .arg("--trust-cargo-execution")
+        .arg("--allow-network")
         .arg("--cargo-timeout-seconds")
         .arg("10")
         .env("PATH", path)

@@ -1,5 +1,8 @@
 use clap::{Parser, Subcommand, ValueEnum};
-use primo_lint::{LintEngine, LintError, LintRequest, Selection};
+use primo_lint::{
+    ExecutionPermission, LintEngine, LintError, LintRequest, NetworkPolicy, SecurityPolicy,
+    SecurityProfile, Selection,
+};
 use similar::TextDiff;
 use std::{collections::BTreeMap, fs, path::PathBuf, process::ExitCode};
 
@@ -22,9 +25,15 @@ enum Commands {
         fix: bool,
         #[arg(long)]
         diff: bool,
-        /// Allow Cargo to execute build scripts and procedural macros in this project.
+        /// Select the security profile for external execution.
+        #[arg(long, value_enum, default_value_t = SecurityProfileArg::Local)]
+        security_profile: SecurityProfileArg,
+        /// Explicitly authorize external project commands (local is not a sandbox).
+        #[arg(long, visible_alias = "trust-cargo-execution")]
+        allow_external_execution: bool,
+        /// Explicitly permit host network access in the local profile.
         #[arg(long)]
-        trust_cargo_execution: bool,
+        allow_network: bool,
         /// Maximum seconds for each Cargo command (1–600; default 120).
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..=600))]
         cargo_timeout_seconds: Option<u64>,
@@ -56,6 +65,23 @@ enum Commands {
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
+enum SecurityProfileArg {
+    Local,
+    Restricted,
+    Strict,
+}
+
+impl From<SecurityProfileArg> for SecurityProfile {
+    fn from(value: SecurityProfileArg) -> Self {
+        match value {
+            SecurityProfileArg::Local => Self::Local,
+            SecurityProfileArg::Restricted => Self::Restricted,
+            SecurityProfileArg::Strict => Self::Strict,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
 enum OutputFormat {
     Human,
     Json,
@@ -84,7 +110,9 @@ fn execute(cli: Cli) -> Result<i32, (i32, String)> {
             format,
             fix,
             diff,
-            trust_cargo_execution,
+            security_profile,
+            allow_external_execution,
+            allow_network,
             cargo_timeout_seconds,
             config,
             exclusions,
@@ -156,7 +184,17 @@ fn execute(cli: Cli) -> Result<i32, (i32, String)> {
             request.config = config;
             request.apply_fixes = fix;
             request.diff = diff;
-            request.trust_cargo_execution = trust_cargo_execution;
+            request.security_policy = SecurityPolicy::for_profile(security_profile.into())
+                .with_network_policy(if allow_network {
+                    NetworkPolicy::Allow
+                } else {
+                    NetworkPolicy::Deny
+                });
+            request.execution_permission = if allow_external_execution {
+                ExecutionPermission::Granted
+            } else {
+                ExecutionPermission::Denied
+            };
             request.cargo_timeout_seconds = cargo_timeout_seconds;
 
             let report = LintEngine::new().run(request).map_err(map_error)?;

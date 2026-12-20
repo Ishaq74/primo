@@ -9,6 +9,7 @@ use crate::{
     },
     rules::find_rule,
     rust,
+    security::{BackendCapabilities, ExecutionPermission, ExternalOperation, SecurityPolicy},
 };
 use serde::Deserialize;
 use std::{
@@ -34,8 +35,10 @@ pub struct LintRequest {
     pub config: Option<PathBuf>,
     pub apply_fixes: bool,
     pub diff: bool,
-    /// Explicitly trust Cargo build scripts and procedural macros during analysis.
-    pub trust_cargo_execution: bool,
+    /// Trusted policy for external project execution.
+    pub security_policy: SecurityPolicy,
+    /// Explicit caller permission for external project execution.
+    pub execution_permission: ExecutionPermission,
     /// Optional per-command Cargo timeout override (1–600 seconds).
     pub cargo_timeout_seconds: Option<u64>,
 }
@@ -49,7 +52,8 @@ impl LintRequest {
             config: None,
             apply_fixes: false,
             diff: false,
-            trust_cargo_execution: false,
+            security_policy: SecurityPolicy::default(),
+            execution_permission: ExecutionPermission::Denied,
             cargo_timeout_seconds: None,
         }
     }
@@ -126,9 +130,11 @@ impl LintEngine {
         }
 
         let config = load_config(&request)?;
+        let policy_timeout_ceiling = request.security_policy.resource_limits().wall_time_seconds;
         let cargo_timeout_seconds = request
             .cargo_timeout_seconds
-            .unwrap_or(config.cargo_timeout_seconds);
+            .unwrap_or(config.cargo_timeout_seconds)
+            .min(policy_timeout_ceiling);
         if !(1..=600).contains(&cargo_timeout_seconds) {
             return Err(LintError::InvalidOptions(
                 "Cargo timeout must be between 1 and 600 seconds".to_owned(),
@@ -247,10 +253,15 @@ impl LintEngine {
 
         if request.selection != Selection::Markdown {
             if config.rust.enabled {
+                let execution_decision = request.security_policy.authorize(
+                    ExternalOperation::CargoVerification,
+                    request.execution_permission,
+                    &BackendCapabilities::none(),
+                );
                 analyzers.push(rust::analyze(
                     &rust_files,
                     &request.target,
-                    request.trust_cargo_execution,
+                    execution_decision,
                     cargo_timeout_seconds,
                 ));
             } else {

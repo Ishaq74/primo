@@ -26,7 +26,7 @@ primo lint --format json
 primo lint --deny warnings
 primo lint --diff
 primo lint --fix
-primo lint --trust-cargo-execution
+primo lint --security-profile local --allow-external-execution --allow-network
 ```
 
 Selectors `rust`, `markdown`, and `all` analyze the current directory. Any other target is treated as a path. Because these selector words are reserved, use an explicit relative path such as `./rust` to analyze a directory with one of those names.
@@ -38,8 +38,10 @@ Selectors `rust`, `markdown`, and `all` analyze the current directory. Any other
 - `--explain RULE_ID`: explain one known rule.
 - `--fix`: apply supported safe automatic fixes. No files are modified without this option.
 - `--diff`: print a unified preview of supported fixes without writing.
-- `--trust-cargo-execution`: explicitly authorize Cargo checks, which may execute project build scripts and procedural macros. Without this option, Primo performs native Rust syntax/risk analysis but skips Cargo, Clippy, and rustfmt execution.
-- `--cargo-timeout-seconds N`: override the per-command Cargo deadline (1–600 seconds; default 120). This only has an effect when Cargo execution is explicitly trusted.
+- `--security-profile local|restricted|strict`: select the requested security profile. `local` uses host privileges and is not a sandbox; `restricted` and `strict` refuse external execution until a backend proves the required capabilities.
+- `--allow-external-execution`: explicitly authorize Cargo checks, which may execute project build scripts and procedural macros. The old `--trust-cargo-execution` spelling remains a compatibility alias.
+- `--allow-network`: explicitly permit host network access in the `local` profile. Network access is denied by default; when no backend can enforce denial, the policy refuses execution.
+- `--cargo-timeout-seconds N`: override the per-command Cargo deadline (1–600 seconds; default 120). This only has an effect when external execution is explicitly authorized.
 - `--config PATH`: load an explicit TOML configuration.
 - `--exclude PATH`: exclude a path; may be repeated.
 - `--deny warnings`: make warnings blocking.
@@ -124,6 +126,34 @@ The report contains a versioned schema, summary, diagnostics, and one result per
 
 `Diagnostic` fields are public for report construction and serialization. Callers constructing or deserializing diagnostics are responsible for preserving the data invariants: non-empty analyzer, rule identifier, and message; one-based non-zero line and column values when present; and a column only when a line is present. Diagnostics emitted by `LintEngine` satisfy these invariants.
 
+
+### Security policy model
+
+The library API separates the requested profile, caller permission, backend capabilities, and effective guarantees. The default request does not authorize external commands. The default network policy is deny; if the active backend cannot enforce that restriction, authorization fails closed. The policy's default wall-time ceiling is 600 seconds; the functional Cargo timeout defaults to 120 seconds and cannot exceed that security ceiling.
+
+A local execution is intentionally unconfined: it uses the host filesystem permissions and has no sandbox guarantee. To opt in to that behavior, both execution and network access must be explicitly authorized:
+
+```rust
+use primo_lint::{
+    ExecutionPermission, LintEngine, LintRequest, NetworkPolicy, SecurityPolicy,
+    SecurityProfile,
+};
+
+let mut request = LintRequest::new(".");
+request.security_policy = SecurityPolicy::for_profile(SecurityProfile::Local)
+    .with_network_policy(NetworkPolicy::Allow);
+request.execution_permission = ExecutionPermission::Granted;
+
+let report = LintEngine::new().run(request)?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The previous public field `LintRequest::trust_cargo_execution` has been removed. Migrate it by replacing `true` with the explicit `execution_permission` and selecting a profile and network policy. This is an intentional API change: a boolean must not silently stand in for consent, network policy, and isolation.
+
+`restricted` requires verified network, workspace-filesystem, process-tree, and resource controls. `strict` additionally requires syscall filtering and a verified backend. No production sandbox backend is available yet, so both profiles currently refuse external execution even when the caller grants permission. The policy model does not claim that requested guarantees have been activated: the execution decision carries separately reported effective guarantees.
+
+Repository configuration cannot select a security profile, grant execution permission, allow network access, or weaken resource limits. These controls belong to the trusted caller and the future sandbox backend, not `.primo/lint.toml`.
+
 ## Finding model
 
 Finding kind and severity are independent.
@@ -151,9 +181,9 @@ Diagnostics are sorted deterministically by path, line, column, rule identifier,
 
 Rust analysis always parses discovered `.rs` files natively using `syn`, independently of Cargo. Native rules report syntax errors, `unwrap()`/`expect()` method calls, unsafe blocks without an immediately preceding `SAFETY:` comment, public unsafe APIs without a rustdoc `# Safety` section, explicit `panic!`/`unreachable!` macros, and qualified `mem::forget`, `mem::transmute`, and `mem::zeroed` calls. The memory API checks are syntax-level heuristics: aliases imported under another name are not resolved. These are syntax-level heuristics: method names are not type-resolved, so a user-defined method named `unwrap` can be flagged. The checks do not compile the project or expand procedural macros.
 
-Cargo analysis discovers the nearest ancestor manifest and invokes Cargo check and Clippy with `--locked`, plus rustfmt in check mode, only when `--trust-cargo-execution` is supplied. When a scanned directory contains multiple independent nested Cargo projects and no enclosing manifest, each discovered project is checked separately; diagnostic paths are qualified with their project root to avoid collisions. The lockfile must already be consistent; Primo will not create or update `Cargo.lock`. Cargo may still write build artifacts under `target`. Primo enables the Clippy policies `clippy::todo`, `clippy::unimplemented`, and `clippy::dbg_macro` in addition to Clippy's default set. A Rust file outside a Cargo project is reported as a partial analysis rather than a successful workspace check. Clippy and rustfmt must already be installed; Primo never installs tools.
+Cargo analysis discovers the nearest ancestor manifest and invokes Cargo check and Clippy with `--locked`, plus rustfmt in check mode, only after the typed security policy has produced an execution decision. When a scanned directory contains multiple independent nested Cargo projects and no enclosing manifest, each discovered project is checked separately; diagnostic paths are qualified with their project root to avoid collisions. The lockfile must already be consistent; Primo will not create or update `Cargo.lock`. Cargo may still write build artifacts under `target`. Primo enables the Clippy policies `clippy::todo`, `clippy::unimplemented`, and `clippy::dbg_macro` in addition to Clippy's default set. A Rust file outside a Cargo project is reported as a partial analysis rather than a successful workspace check. Clippy and rustfmt must already be installed; Primo never installs tools.
 
-**Trust and execution boundary:** Cargo check and Clippy are disabled unless `--trust-cargo-execution` is explicitly supplied. When enabled, they use the default feature set, can download missing dependencies, and can execute package build scripts and procedural macros. Each Cargo process has a configurable 1–600-second deadline (120 seconds by default) and stdout/stderr capture is capped at 4 MiB per stream. On Unix, Primo starts Cargo in a dedicated process group and kills that group on timeout; on Windows, it uses `taskkill /T` where available and then kills the direct child. This is process lifecycle control, not a filesystem/network sandbox. Build scripts may still access files and the network while running. The `--locked` option protects the dependency lockfile; it does not constrain build-script side effects. For untrusted projects, do not enable Cargo execution unless an external OS/container sandbox is configured.
+**Trust and execution boundary:** external commands are disabled unless `--allow-external-execution` is explicitly supplied. The `local` profile also requires explicit `--allow-network` because no network-isolation backend is currently available; it then runs with host filesystem privileges and makes no sandbox claim. `restricted` and `strict` fail closed because no backend currently provides their required capabilities. Cargo check and Clippy can execute package build scripts and procedural macros. Each Cargo process has a configurable 1–600-second deadline (120 seconds by default) and stdout/stderr capture is capped at 4 MiB per stream. On Unix, Primo starts Cargo in a dedicated process group and kills that group on timeout; on Windows, it uses `taskkill /T` where available and then kills the direct child. This is process lifecycle control, not a filesystem/network sandbox. Build scripts may still access files and the network while running. The `--locked` option protects the dependency lockfile; it does not constrain build-script side effects. For untrusted projects, do not use the local profile. Restricted and strict remain unavailable until their platform backends are implemented and verified.
 
 ## Fix safety
 

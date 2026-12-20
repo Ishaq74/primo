@@ -24,7 +24,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo bench --locked --package primo-lint --bench lint_scale
 ```
 
-Cargo-based project checks initiated by Primo are disabled unless `--trust-cargo-execution` is explicitly supplied. This is process control, not an operating-system sandbox.
+Cargo-based project checks are disabled unless external execution is explicitly authorized. Network access is denied by default; the local profile is not an operating-system sandbox.
 
 ## Documentation
 
