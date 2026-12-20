@@ -204,3 +204,7 @@ It analyzes a generated document containing 10,000 headings, performs one warm-u
 - `3`: unexpected internal failure.
 
 Warnings do not block by default. Use `--deny warnings` in CI when warnings must fail the command.
+
+## Fuzz testing
+
+The public Markdown and Rust analysis paths have dedicated libFuzzer targets. See [the fuzzing guide](lint-fuzzing.md) for local commands, corpus handling, and the bounded weekly CI campaign.
