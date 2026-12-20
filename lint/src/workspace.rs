@@ -681,8 +681,9 @@ impl Workspace {
             return Err(error);
         }
 
-        // Persist the directory entry update where the filesystem supports it.
-        directory.sync_all()
+        // The file contents were synced before the atomic rename. A directory
+        // sync is not uniformly supported across Unix filesystems, so this
+        // operation does not claim power-loss durability.
     }
 
     /// Reads a regular source file through the pinned workspace root.
