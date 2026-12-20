@@ -16,9 +16,13 @@ use crate::{
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+#[cfg(not(unix))]
+use std::{
     fs::{self, OpenOptions},
     io::Write,
-    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -297,7 +301,7 @@ impl LintEngine {
             // the Markdown parser). Re-analyze after every pass and stop when
             // no more safe edits are available.
             for _ in 0..MAX_FIX_PASSES {
-                let applied = apply_safe_fixes(&report.diagnostics)?;
+                let applied = apply_safe_fixes(&report.diagnostics, &workspace)?;
                 if applied == 0 {
                     report.fixes_applied = total_applied;
                     return Ok(report);
@@ -462,7 +466,10 @@ fn is_markdown(path: &Path) -> bool {
         })
 }
 
-fn apply_safe_fixes(diagnostics: &[Diagnostic]) -> Result<usize, LintError> {
+fn apply_safe_fixes(
+    diagnostics: &[Diagnostic],
+    workspace: &Workspace,
+) -> Result<usize, LintError> {
     let mut edits_by_path: BTreeMap<PathBuf, (String, Vec<TextEdit>)> = BTreeMap::new();
     for diagnostic in diagnostics {
         if let Some(fix) = &diagnostic.fix {
@@ -483,8 +490,11 @@ fn apply_safe_fixes(diagnostics: &[Diagnostic]) -> Result<usize, LintError> {
 
     let mut staged = Vec::new();
     for (path, (expected_fingerprint, mut edits)) in edits_by_path {
-        let original = fs::read_to_string(&path).map_err(|error| {
-            LintError::FixApplication(format!("cannot read {}: {error}", path.display()))
+        let original = workspace.read_to_string(&path).map_err(|error| {
+            LintError::FixApplication(format!(
+                "cannot securely read {} before applying fixes: {error}",
+                path.display()
+            ))
         })?;
         if source_fingerprint(&original) != expected_fingerprint {
             return Err(LintError::FixApplication(format!(
@@ -520,16 +530,62 @@ fn apply_safe_fixes(diagnostics: &[Diagnostic]) -> Result<usize, LintError> {
             previous_start = Some(edit.start);
         }
 
-        let mut updated = original;
+        let mut updated = original.clone();
         for edit in edits.iter().rev() {
             updated.replace_range(edit.start..edit.end, &edit.replacement);
         }
-        staged.push((path, updated, edits.len()));
+        staged.push((path, original, updated, edits.len()));
     }
 
-    commit_staged_fixes(staged)
+    #[cfg(unix)]
+    {
+        commit_staged_fixes(staged, workspace)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = workspace;
+        commit_staged_fixes(staged)
+    }
 }
 
+#[cfg(unix)]
+fn commit_staged_fixes(
+    staged: Vec<(PathBuf, String, String, usize)>,
+    workspace: &Workspace,
+) -> Result<usize, LintError> {
+    let count = staged.iter().map(|(_, _, _, edits)| *edits).sum();
+    let mut applied = Vec::new();
+
+    for (path, original, updated, _) in staged {
+        match workspace.replace_file_if_unchanged(&path, &original, &updated) {
+            Ok(()) => applied.push((path, original, updated)),
+            Err(error) => {
+                let mut rollback_failures = Vec::new();
+                for (applied_path, applied_original, applied_updated) in applied.iter().rev() {
+                    if let Err(rollback_error) = workspace.replace_file_if_unchanged(
+                        applied_path,
+                        applied_updated,
+                        applied_original,
+                    ) {
+                        rollback_failures.push(format!(
+                            "cannot restore {} after a later fix failed: {rollback_error}",
+                            applied_path.display()
+                        ));
+                    }
+                }
+                return Err(LintError::FixApplication(format!(
+                    "cannot apply fix to {}: {error}{}",
+                    path.display(),
+                    format_rollback_failures(&rollback_failures)
+                )));
+            }
+        }
+    }
+
+    Ok(count)
+}
+
+#[cfg(not(unix))]
 struct PreparedFix {
     path: PathBuf,
     temporary_path: PathBuf,
@@ -539,8 +595,10 @@ struct PreparedFix {
     replacement_installed: bool,
 }
 
+#[cfg(not(unix))]
 static FIX_PATH_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(not(unix))]
 fn unique_sidecar_name(path: &Path, purpose: &str) -> PathBuf {
     let parent = path
         .parent()
@@ -554,6 +612,7 @@ fn unique_sidecar_name(path: &Path, purpose: &str) -> PathBuf {
     ))
 }
 
+#[cfg(not(unix))]
 fn create_temporary_file(
     path: &Path,
     content: &str,
@@ -587,6 +646,7 @@ fn create_temporary_file(
     ))
 }
 
+#[cfg(not(unix))]
 fn create_backup_directory(path: &Path) -> std::io::Result<PathBuf> {
     for _ in 0..100 {
         let candidate = unique_sidecar_name(path, "fix-backup");
@@ -601,6 +661,7 @@ fn create_backup_directory(path: &Path) -> std::io::Result<PathBuf> {
     ))
 }
 
+#[cfg(not(unix))]
 fn cleanup_prepared_fixes(files: &[PreparedFix]) {
     for file in files {
         let _ = fs::remove_file(&file.temporary_path);
@@ -610,6 +671,7 @@ fn cleanup_prepared_fixes(files: &[PreparedFix]) {
     }
 }
 
+#[cfg(not(unix))]
 fn rollback_prepared_fixes(files: &mut [PreparedFix]) -> Vec<String> {
     let mut failures = Vec::new();
     for file in files.iter_mut().rev() {
@@ -645,11 +707,14 @@ fn format_rollback_failures(failures: &[String]) -> String {
     }
 }
 
-fn commit_staged_fixes(staged: Vec<(PathBuf, String, usize)>) -> Result<usize, LintError> {
-    let count = staged.iter().map(|(_, _, edits)| *edits).sum();
+#[cfg(not(unix))]
+fn commit_staged_fixes(
+    staged: Vec<(PathBuf, String, String, usize)>,
+) -> Result<usize, LintError> {
+    let count = staged.iter().map(|(_, _, _, edits)| *edits).sum();
     let mut prepared = Vec::with_capacity(staged.len());
 
-    for (path, content, _) in staged {
+    for (path, _original, content, _) in staged {
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) => {
@@ -816,6 +881,7 @@ mod tests {
 }
 
 #[cfg(test)]
+#[cfg(all(test, not(unix)))]
 mod fix_transaction_tests {
     use super::*;
     use std::fs;
@@ -845,5 +911,44 @@ mod fix_transaction_tests {
         assert_eq!(fs::read_to_string(path).unwrap(), "original");
         cleanup_prepared_fixes(&prepared);
         assert!(!backup_directory.exists());
+    }
+}
+
+
+#[cfg(all(test, unix))]
+mod fix_transaction_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn later_conflict_rolls_back_earlier_replacements_without_overwriting_user_edits() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("first.md");
+        let second = directory.path().join("second.md");
+        fs::write(&first, "first original").unwrap();
+        fs::write(&second, "second user edit").unwrap();
+        let workspace = Workspace::open(directory.path()).unwrap();
+
+        let result = commit_staged_fixes(
+            vec![
+                (
+                    first.clone(),
+                    "first original".to_owned(),
+                    "first replacement".to_owned(),
+                    1,
+                ),
+                (
+                    second.clone(),
+                    "second original".to_owned(),
+                    "second replacement".to_owned(),
+                    1,
+                ),
+            ],
+            &workspace,
+        );
+
+        assert!(matches!(result, Err(LintError::FixApplication(_))));
+        assert_eq!(fs::read_to_string(first).unwrap(), "first original");
+        assert_eq!(fs::read_to_string(second).unwrap(), "second user edit");
     }
 }
