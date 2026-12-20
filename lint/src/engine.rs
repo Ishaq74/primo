@@ -503,7 +503,10 @@ fn unique_sidecar_name(path: &Path, purpose: &str) -> PathBuf {
         .unwrap_or(Path::new("."));
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let id = FIX_PATH_COUNTER.fetch_add(1, Ordering::Relaxed);
-    parent.join(format!(".{name}.primo-{purpose}-{}-{id}", std::process::id()))
+    parent.join(format!(
+        ".{name}.primo-{purpose}-{}-{id}",
+        std::process::id()
+    ))
 }
 
 fn create_temporary_file(
@@ -534,7 +537,9 @@ fn create_temporary_file(
         }
         return Ok(candidate);
     }
-    Err(std::io::Error::other("could not allocate a unique temporary file"))
+    Err(std::io::Error::other(
+        "could not allocate a unique temporary file",
+    ))
 }
 
 fn create_backup_directory(path: &Path) -> std::io::Result<PathBuf> {
@@ -546,15 +551,15 @@ fn create_backup_directory(path: &Path) -> std::io::Result<PathBuf> {
             Err(error) => return Err(error),
         }
     }
-    Err(std::io::Error::other("could not allocate a unique backup directory"))
+    Err(std::io::Error::other(
+        "could not allocate a unique backup directory",
+    ))
 }
 
 fn cleanup_prepared_fixes(files: &[PreparedFix]) {
     for file in files {
         let _ = fs::remove_file(&file.temporary_path);
-        if fs::read_dir(&file.backup_directory)
-            .is_ok_and(|mut entries| entries.next().is_none())
-        {
+        if fs::read_dir(&file.backup_directory).is_ok_and(|mut entries| entries.next().is_none()) {
             let _ = fs::remove_dir(&file.backup_directory);
         }
     }

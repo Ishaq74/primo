@@ -198,7 +198,6 @@ fn native_rust_analysis_respects_safety_comments_and_requires_safety_section() {
         .all(|diagnostic| diagnostic.rule_id != "PRIMO_RUST_UNSAFE"));
 }
 
-
 #[test]
 fn native_rust_analysis_flags_memory_safety_escape_hatches() {
     let directory = tempfile::tempdir().unwrap();
@@ -219,7 +218,10 @@ fn native_rust_analysis_flags_memory_safety_escape_hatches() {
         "PRIMO_RUST_MEM_ZEROED",
     ] {
         assert!(
-            report.diagnostics.iter().any(|diagnostic| diagnostic.rule_id == rule),
+            report
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.rule_id == rule),
             "missing native finding {rule}"
         );
     }

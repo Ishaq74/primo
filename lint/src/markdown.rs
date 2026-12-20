@@ -276,7 +276,10 @@ pub fn analyze(path: &Path, source: &str, scan_root: &Path) -> MarkdownAnalysis 
                             kind: FindingKind::Convention,
                             severity: Severity::Warning,
                             message: "hard tab character found outside a code block".to_owned(),
-                            help: Some("Use spaces instead of tab characters in Markdown prose.".to_owned()),
+                            help: Some(
+                                "Use spaces instead of tab characters in Markdown prose."
+                                    .to_owned(),
+                            ),
                             fix: None,
                         },
                     )

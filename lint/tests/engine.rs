@@ -674,7 +674,6 @@ fn markdown_parser_handles_the_tight_paragraph_fuzz_regression() {
     assert_eq!(markdown.status, AnalyzerStatus::Completed);
 }
 
-
 #[test]
 fn markdown_trailing_spaces_preserve_hard_breaks_and_are_safely_fixed() {
     let directory = tempfile::tempdir().unwrap();
