@@ -712,3 +712,26 @@ mod tests {
         );
     }
 }
+
+
+#[cfg(test)]
+mod entry_metadata_tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn entry_queries_do_not_follow_symlinks() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("real-dir")).unwrap();
+        fs::write(outside.path().join("secret.md"), "secret").unwrap();
+        symlink(outside.path().join("secret.md"), root.path().join("linked.md")).unwrap();
+        symlink(outside.path(), root.path().join("linked-dir")).unwrap();
+
+        let workspace = Workspace::open(root.path()).unwrap();
+
+        assert!(workspace.is_dir(&root.path().join("real-dir")).unwrap());
+        assert!(!workspace.exists(&root.path().join("linked.md")).unwrap());
+        assert!(!workspace.is_dir(&root.path().join("linked-dir")).unwrap());
+    }
+}
