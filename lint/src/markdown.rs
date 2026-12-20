@@ -870,7 +870,7 @@ fn validate_local_link(
     }
     if workspace.is_symlink(&target).unwrap_or(false) {
         return Some(format!(
-            "local link target may escape the analysis root through a symbolic link: {raw_path}"
+            "local link target uses a symbolic link; Primo refuses to follow it: {raw_path}"
         ));
     }
     match workspace.exists(&target) {
