@@ -11,7 +11,7 @@ use crate::{
     rules::find_rule,
     rust,
     security::{BackendCapabilities, ExecutionPermission, ExternalOperation, SecurityPolicy},
-    workspace::Workspace,
+    workspace::{FileIdentity, Workspace},
 };
 use serde::Deserialize;
 use std::{
@@ -554,18 +554,21 @@ fn commit_staged_fixes(
     workspace: &Workspace,
 ) -> Result<usize, LintError> {
     let count = staged.iter().map(|(_, _, _, edits)| *edits).sum();
-    let mut applied = Vec::new();
+    let mut applied: Vec<(PathBuf, String, String, FileIdentity)> = Vec::new();
 
     for (path, original, updated, _) in staged {
-        match workspace.replace_file_if_unchanged(&path, &original, &updated) {
-            Ok(()) => applied.push((path, original, updated)),
+        match workspace.replace_file_if_unchanged(&path, &original, &updated, None) {
+            Ok(identity) => applied.push((path, original, updated, identity)),
             Err(error) => {
                 let mut rollback_failures = Vec::new();
-                for (applied_path, applied_original, applied_updated) in applied.iter().rev() {
+                for (applied_path, applied_original, applied_updated, identity) in
+                    applied.iter().rev()
+                {
                     if let Err(rollback_error) = workspace.replace_file_if_unchanged(
                         applied_path,
                         applied_updated,
                         applied_original,
+                        Some(*identity),
                     ) {
                         rollback_failures.push(format!(
                             "cannot restore {} after a later fix failed: {rollback_error}",
