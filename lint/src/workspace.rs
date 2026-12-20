@@ -554,15 +554,11 @@ impl Workspace {
                 "replacement path must identify a file",
             )
         })?;
-        let file_name = CString::new(file_name.as_bytes()).map_err(|_| {
+        let file_name_c = CString::new(file_name.as_bytes()).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "replacement path contains a NUL byte")
         })?;
 
-        let original = Self::open_unix_child(
-            &directory,
-            std::ffi::OsStr::from_bytes(file_name.as_bytes()),
-            false,
-        )?;
+        let original = Self::open_unix_child(&directory, file_name, false)?;
         let original_metadata = original.metadata()?;
         let original_identity = FileIdentity {
             device: original_metadata.dev(),
@@ -578,6 +574,12 @@ impl Workspace {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "refusing to replace a non-regular workspace entry",
+            ));
+        }
+        if original_metadata.nlink() > 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "refusing to replace a file with multiple hard links",
             ));
         }
         // Replacing a file owned by another user would silently change its
@@ -658,11 +660,7 @@ impl Workspace {
         // Re-open by the pinned parent handle immediately before replacement.
         // Comparing both inode identity and bytes prevents overwriting an edit
         // or a same-content file that another process substituted.
-        let latest = match Self::open_unix_child(
-            &directory,
-            std::ffi::OsStr::from_bytes(file_name.as_bytes()),
-            false,
-        ) {
+        let latest = match Self::open_unix_child(&directory, file_name, false) {
             Ok(file) => file,
             Err(error) => {
                 let _ = unlinkat_name(&directory, &temporary_name);
@@ -694,7 +692,13 @@ impl Workspace {
             ));
         }
 
-        let replacement_metadata = temporary.metadata()?;
+        let replacement_metadata = match temporary.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                let _ = unlinkat_name(&directory, &temporary_name);
+                return Err(error);
+            }
+        };
         let replacement_identity = FileIdentity {
             device: replacement_metadata.dev(),
             inode: replacement_metadata.ino(),
@@ -708,7 +712,7 @@ impl Workspace {
                 directory.as_raw_fd(),
                 temporary_name.as_ptr(),
                 directory.as_raw_fd(),
-                file_name.as_ptr(),
+                file_name_c.as_ptr(),
             )
         };
         if rename_result < 0 {
