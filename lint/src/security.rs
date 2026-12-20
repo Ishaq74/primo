@@ -1,0 +1,458 @@
+//! Typed security policy for external project execution.
+//!
+//! Authorization, requested restrictions, backend capabilities, and effective
+//! guarantees are distinct. Only this module can construct ExecutionDecision.
+
+use std::fmt;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SecurityProfile {
+    #[default]
+    Local,
+    Restricted,
+    Strict,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalOperation {
+    CargoVerification,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionPermission {
+    Denied,
+    Granted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetworkPolicy {
+    Deny,
+    Allow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilesystemScope {
+    WorkspaceOnly,
+    Host,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResourceLimits {
+    pub wall_time_seconds: u64,
+    pub max_output_bytes: usize,
+    pub max_processes: u32,
+    pub max_memory_bytes: u64,
+    pub max_disk_bytes: u64,
+}
+
+impl Default for ResourceLimits {
+    fn default() -> Self {
+        Self {
+            wall_time_seconds: 120,
+            max_output_bytes: 4 * 1024 * 1024,
+            max_processes: 64,
+            max_memory_bytes: 2 * 1024 * 1024 * 1024,
+            max_disk_bytes: 4 * 1024 * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IsolationRequirements {
+    pub network: bool,
+    pub filesystem: bool,
+    pub process_tree: bool,
+    pub resources: bool,
+    pub syscall_filter: bool,
+    pub verified_backend: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackendCapabilities {
+    network: bool,
+    filesystem: bool,
+    process_tree: bool,
+    resources: bool,
+    syscall_filter: bool,
+    verified_backend: bool,
+}
+
+impl BackendCapabilities {
+    /// No sandbox backend is currently available.
+    pub const fn none() -> Self {
+        Self {
+            network: false,
+            filesystem: false,
+            process_tree: false,
+            resources: false,
+            syscall_filter: false,
+            verified_backend: false,
+        }
+    }
+
+    /// Used only by a trusted in-crate backend after capability verification.
+    pub(crate) const fn verified(
+        network: bool,
+        filesystem: bool,
+        process_tree: bool,
+        resources: bool,
+        syscall_filter: bool,
+        verified_backend: bool,
+    ) -> Self {
+        Self { network, filesystem, process_tree, resources, syscall_filter, verified_backend }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffectiveGuarantees {
+    network: bool,
+    filesystem: bool,
+    process_tree: bool,
+    resources: bool,
+    syscall_filter: bool,
+    verified_backend: bool,
+}
+
+impl EffectiveGuarantees {
+    pub const fn network_isolated(self) -> bool { self.network }
+    pub const fn filesystem_isolated(self) -> bool { self.filesystem }
+    pub const fn process_tree_isolated(self) -> bool { self.process_tree }
+    pub const fn resources_limited(self) -> bool { self.resources }
+    pub const fn syscall_filtered(self) -> bool { self.syscall_filter }
+    pub const fn backend_verified(self) -> bool { self.verified_backend }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Capability {
+    NetworkIsolation,
+    FilesystemIsolation,
+    ProcessTreeIsolation,
+    ResourceLimits,
+    SyscallFilter,
+    VerifiedBackend,
+}
+
+impl fmt::Display for Capability {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NetworkIsolation => "network isolation",
+            Self::FilesystemIsolation => "workspace filesystem isolation",
+            Self::ProcessTreeIsolation => "process-tree isolation",
+            Self::ResourceLimits => "resource limits",
+            Self::SyscallFilter => "syscall filtering",
+            Self::VerifiedBackend => "verified sandbox backend",
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PolicyError {
+    PermissionRequired,
+    NetworkIsolationUnavailable,
+    NetworkMustRemainDenied,
+    WorkspaceIsolationRequired,
+    InvalidResourceLimits,
+    MissingCapabilities(Vec<Capability>),
+}
+
+impl fmt::Display for PolicyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PermissionRequired => f.write_str("external execution was not explicitly authorized"),
+            Self::NetworkIsolationUnavailable => f.write_str(
+                "network access is denied by default, but no backend can enforce network isolation",
+            ),
+            Self::NetworkMustRemainDenied => f.write_str(
+                "restricted and strict profiles require network denial",
+            ),
+            Self::WorkspaceIsolationRequired => f.write_str(
+                "restricted and strict profiles require workspace-only filesystem access",
+            ),
+            Self::InvalidResourceLimits => f.write_str(
+                "execution resource limits must all be greater than zero",
+            ),
+            Self::MissingCapabilities(missing) => {
+                f.write_str("required sandbox capabilities are unavailable: ")?;
+                for (index, capability) in missing.iter().enumerate() {
+                    if index > 0 { f.write_str(", ")?; }
+                    capability.fmt(f)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl std::error::Error for PolicyError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SecurityPolicy {
+    profile: SecurityProfile,
+    network: NetworkPolicy,
+    filesystem: FilesystemScope,
+    limits: ResourceLimits,
+}
+
+impl Default for SecurityPolicy {
+    fn default() -> Self { Self::for_profile(SecurityProfile::Local) }
+}
+
+impl SecurityPolicy {
+    pub const fn for_profile(profile: SecurityProfile) -> Self {
+        match profile {
+            SecurityProfile::Local => Self {
+                profile,
+                network: NetworkPolicy::Deny,
+                filesystem: FilesystemScope::Host,
+                limits: ResourceLimits {
+                    wall_time_seconds: 120,
+                    max_output_bytes: 4 * 1024 * 1024,
+                    max_processes: 64,
+                    max_memory_bytes: 2 * 1024 * 1024 * 1024,
+                    max_disk_bytes: 4 * 1024 * 1024 * 1024,
+                },
+            },
+            SecurityProfile::Restricted | SecurityProfile::Strict => Self {
+                profile,
+                network: NetworkPolicy::Deny,
+                filesystem: FilesystemScope::WorkspaceOnly,
+                limits: ResourceLimits {
+                    wall_time_seconds: 120,
+                    max_output_bytes: 4 * 1024 * 1024,
+                    max_processes: 64,
+                    max_memory_bytes: 2 * 1024 * 1024 * 1024,
+                    max_disk_bytes: 4 * 1024 * 1024 * 1024,
+                },
+            },
+        }
+    }
+
+    pub const fn with_network_policy(mut self, network: NetworkPolicy) -> Self {
+        self.network = network;
+        self
+    }
+
+    pub const fn with_filesystem_scope(mut self, filesystem: FilesystemScope) -> Self {
+        self.filesystem = filesystem;
+        self
+    }
+
+    pub const fn with_resource_limits(mut self, limits: ResourceLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    pub const fn profile(self) -> SecurityProfile { self.profile }
+    pub const fn network_policy(self) -> NetworkPolicy { self.network }
+    pub const fn filesystem_scope(self) -> FilesystemScope { self.filesystem }
+    pub const fn resource_limits(self) -> ResourceLimits { self.limits }
+
+    pub const fn requirements(self) -> IsolationRequirements {
+        match self.profile {
+            SecurityProfile::Local => IsolationRequirements {
+                network: matches!(self.network, NetworkPolicy::Deny),
+                filesystem: false,
+                process_tree: false,
+                resources: false,
+                syscall_filter: false,
+                verified_backend: false,
+            },
+            SecurityProfile::Restricted => IsolationRequirements {
+                network: true, filesystem: true, process_tree: true, resources: true,
+                syscall_filter: false, verified_backend: false,
+            },
+            SecurityProfile::Strict => IsolationRequirements {
+                network: true, filesystem: true, process_tree: true, resources: true,
+                syscall_filter: true, verified_backend: true,
+            },
+        }
+    }
+
+    /// Produce the only token accepted by external execution after checking
+    /// caller permission, policy invariants, and backend capabilities.
+    pub fn authorize(
+        self,
+        operation: ExternalOperation,
+        permission: ExecutionPermission,
+        capabilities: &BackendCapabilities,
+    ) -> Result<ExecutionDecision, PolicyError> {
+        if permission != ExecutionPermission::Granted {
+            return Err(PolicyError::PermissionRequired);
+        }
+        let l = self.limits;
+        if l.wall_time_seconds == 0 || l.max_output_bytes == 0 || l.max_processes == 0
+            || l.max_memory_bytes == 0 || l.max_disk_bytes == 0
+        {
+            return Err(PolicyError::InvalidResourceLimits);
+        }
+        if self.profile != SecurityProfile::Local {
+            if self.network != NetworkPolicy::Deny {
+                return Err(PolicyError::NetworkMustRemainDenied);
+            }
+            if self.filesystem != FilesystemScope::WorkspaceOnly {
+                return Err(PolicyError::WorkspaceIsolationRequired);
+            }
+        }
+
+        let r = self.requirements();
+        let mut missing = Vec::new();
+        if r.network && !capabilities.network { missing.push(Capability::NetworkIsolation); }
+        if r.filesystem && !capabilities.filesystem { missing.push(Capability::FilesystemIsolation); }
+        if r.process_tree && !capabilities.process_tree { missing.push(Capability::ProcessTreeIsolation); }
+        if r.resources && !capabilities.resources { missing.push(Capability::ResourceLimits); }
+        if r.syscall_filter && !capabilities.syscall_filter { missing.push(Capability::SyscallFilter); }
+        if r.verified_backend && !capabilities.verified_backend { missing.push(Capability::VerifiedBackend); }
+        if !missing.is_empty() {
+            if self.profile == SecurityProfile::Local && missing == [Capability::NetworkIsolation] {
+                return Err(PolicyError::NetworkIsolationUnavailable);
+            }
+            return Err(PolicyError::MissingCapabilities(missing));
+        }
+
+        Ok(ExecutionDecision {
+            operation,
+            profile: self.profile,
+            network: self.network,
+            filesystem: self.filesystem,
+            limits: self.limits,
+            guarantees: EffectiveGuarantees {
+                network: capabilities.network,
+                filesystem: capabilities.filesystem,
+                process_tree: capabilities.process_tree,
+                resources: capabilities.resources,
+                syscall_filter: capabilities.syscall_filter,
+                verified_backend: capabilities.verified_backend,
+            },
+        })
+    }
+}
+
+/// A validated execution authorization. Its private fields prevent callers
+/// from fabricating a decision without passing through SecurityPolicy::authorize.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExecutionDecision {
+    operation: ExternalOperation,
+    profile: SecurityProfile,
+    network: NetworkPolicy,
+    filesystem: FilesystemScope,
+    limits: ResourceLimits,
+    guarantees: EffectiveGuarantees,
+}
+
+impl ExecutionDecision {
+    pub const fn operation(self) -> ExternalOperation { self.operation }
+    pub const fn profile(self) -> SecurityProfile { self.profile }
+    pub const fn network_policy(self) -> NetworkPolicy { self.network }
+    pub const fn filesystem_scope(self) -> FilesystemScope { self.filesystem }
+    pub const fn resource_limits(self) -> ResourceLimits { self.limits }
+    pub const fn guarantees(self) -> EffectiveGuarantees { self.guarantees }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn allow() -> ExecutionPermission { ExecutionPermission::Granted }
+    fn all_caps() -> BackendCapabilities {
+        BackendCapabilities::verified(true, true, true, true, true, true)
+    }
+
+    #[test]
+    fn permission_is_required_even_when_backend_is_available() {
+        for profile in [SecurityProfile::Local, SecurityProfile::Restricted, SecurityProfile::Strict] {
+            let policy = SecurityPolicy::for_profile(profile)
+                .with_network_policy(NetworkPolicy::Allow);
+            assert_eq!(
+                policy.authorize(ExternalOperation::CargoVerification, ExecutionPermission::Denied, &all_caps()),
+                Err(PolicyError::PermissionRequired)
+            );
+        }
+    }
+
+    #[test]
+    fn network_is_denied_by_default_and_local_execution_fails_closed_without_backend() {
+        assert_eq!(
+            SecurityPolicy::default().authorize(
+                ExternalOperation::CargoVerification, allow(), &BackendCapabilities::none()
+            ),
+            Err(PolicyError::NetworkIsolationUnavailable)
+        );
+    }
+
+    #[test]
+    fn local_execution_requires_explicit_permission_and_network_opt_in() {
+        let decision = SecurityPolicy::default()
+            .with_network_policy(NetworkPolicy::Allow)
+            .authorize(ExternalOperation::CargoVerification, allow(), &BackendCapabilities::none())
+            .unwrap();
+        assert_eq!(decision.profile(), SecurityProfile::Local);
+        assert_eq!(decision.network_policy(), NetworkPolicy::Allow);
+        assert!(!decision.guarantees().network_isolated());
+        assert!(!decision.guarantees().filesystem_isolated());
+    }
+
+    #[test]
+    fn restricted_profile_fails_closed_without_all_core_capabilities() {
+        assert_eq!(
+            SecurityPolicy::for_profile(SecurityProfile::Restricted).authorize(
+                ExternalOperation::CargoVerification, allow(), &BackendCapabilities::none()
+            ),
+            Err(PolicyError::MissingCapabilities(vec![
+                Capability::NetworkIsolation, Capability::FilesystemIsolation,
+                Capability::ProcessTreeIsolation, Capability::ResourceLimits,
+            ]))
+        );
+    }
+
+    #[test]
+    fn strict_profile_also_requires_syscall_filter_and_verified_backend() {
+        assert_eq!(
+            SecurityPolicy::for_profile(SecurityProfile::Strict).authorize(
+                ExternalOperation::CargoVerification, allow(), &BackendCapabilities::none()
+            ),
+            Err(PolicyError::MissingCapabilities(vec![
+                Capability::NetworkIsolation, Capability::FilesystemIsolation,
+                Capability::ProcessTreeIsolation, Capability::ResourceLimits,
+                Capability::SyscallFilter, Capability::VerifiedBackend,
+            ]))
+        );
+    }
+
+    #[test]
+    fn restricted_and_strict_reject_policy_relaxation() {
+        let network = SecurityPolicy::for_profile(SecurityProfile::Restricted)
+            .with_network_policy(NetworkPolicy::Allow)
+            .authorize(ExternalOperation::CargoVerification, allow(), &all_caps());
+        assert_eq!(network, Err(PolicyError::NetworkMustRemainDenied));
+
+        let filesystem = SecurityPolicy::for_profile(SecurityProfile::Strict)
+            .with_filesystem_scope(FilesystemScope::Host)
+            .authorize(ExternalOperation::CargoVerification, allow(), &all_caps());
+        assert_eq!(filesystem, Err(PolicyError::WorkspaceIsolationRequired));
+    }
+
+    #[test]
+    fn profiles_accept_only_capabilities_they_require() {
+        let restricted = SecurityPolicy::for_profile(SecurityProfile::Restricted)
+            .authorize(ExternalOperation::CargoVerification, allow(), &all_caps()).unwrap();
+        assert!(restricted.guarantees().network_isolated());
+        assert!(restricted.guarantees().filesystem_isolated());
+
+        let strict = SecurityPolicy::for_profile(SecurityProfile::Strict)
+            .authorize(ExternalOperation::CargoVerification, allow(), &all_caps()).unwrap();
+        assert!(strict.guarantees().syscall_filtered());
+        assert!(strict.guarantees().backend_verified());
+    }
+
+    #[test]
+    fn invalid_resource_limits_are_rejected() {
+        let limits = ResourceLimits { wall_time_seconds: 0, ..ResourceLimits::default() };
+        assert_eq!(
+            SecurityPolicy::default()
+                .with_network_policy(NetworkPolicy::Allow)
+                .with_resource_limits(limits)
+                .authorize(ExternalOperation::CargoVerification, allow(), &BackendCapabilities::none()),
+            Err(PolicyError::InvalidResourceLimits)
+        );
+    }
+}
