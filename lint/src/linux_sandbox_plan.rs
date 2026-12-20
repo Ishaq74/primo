@@ -7,6 +7,7 @@
 
 use std::{
     fs,
+    os::unix::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
 };
 
@@ -117,6 +118,15 @@ impl MountPlan {
 }
 
 fn is_clean_destination(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_bytes();
+    if bytes.windows(2).any(|window| window == b"//")
+        || bytes.windows(3).any(|window| window == b"/./")
+        || bytes.ends_with(b"/.")
+        || bytes.ends_with(b"/..")
+    {
+        return false;
+    }
+
     let mut components = path.components();
     if !matches!(components.next(), Some(Component::RootDir)) {
         return false;
