@@ -1,6 +1,11 @@
 name: Fuzz
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'fuzz/**'
+      - '.github/workflows/fuzz.yml'
   workflow_dispatch:
   schedule:
     - cron: "17 3 * * 1"
