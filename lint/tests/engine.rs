@@ -510,7 +510,7 @@ fn markdown_links_cannot_escape_through_symlinks() {
     let report = LintEngine::new().run(LintRequest::new(&root)).unwrap();
 
     assert!(report.diagnostics.iter().any(|diagnostic| {
-        diagnostic.rule_id == "MD051" && diagnostic.message.contains("escapes the analysis root")
+        diagnostic.rule_id == "MD051" && diagnostic.message.contains("symbolic link")
     }));
 }
 
