@@ -129,7 +129,7 @@ The report contains a versioned schema, summary, diagnostics, and one result per
 
 ### Security policy model
 
-The library API separates the requested profile, caller permission, backend capabilities, and effective guarantees. The default request does not authorize external commands. The default network policy is deny; if the active backend cannot enforce that restriction, authorization fails closed.
+The library API separates the requested profile, caller permission, backend capabilities, and effective guarantees. The default request does not authorize external commands. The default network policy is deny; if the active backend cannot enforce that restriction, authorization fails closed. The policy's default wall-time ceiling is 600 seconds; the functional Cargo timeout defaults to 120 seconds and cannot exceed that security ceiling.
 
 A local execution is intentionally unconfined: it uses the host filesystem permissions and has no sandbox guarantee. To opt in to that behavior, both execution and network access must be explicitly authorized:
 

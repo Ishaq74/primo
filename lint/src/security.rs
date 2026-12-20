@@ -48,7 +48,7 @@ pub struct ResourceLimits {
 impl Default for ResourceLimits {
     fn default() -> Self {
         Self {
-            wall_time_seconds: 120,
+            wall_time_seconds: 600,
             max_output_bytes: 4 * 1024 * 1024,
             max_processes: 64,
             max_memory_bytes: 2 * 1024 * 1024 * 1024,
@@ -207,7 +207,7 @@ impl SecurityPolicy {
                 network: NetworkPolicy::Deny,
                 filesystem: FilesystemScope::Host,
                 limits: ResourceLimits {
-                    wall_time_seconds: 120,
+                    wall_time_seconds: 600,
                     max_output_bytes: 4 * 1024 * 1024,
                     max_processes: 64,
                     max_memory_bytes: 2 * 1024 * 1024 * 1024,
@@ -219,7 +219,7 @@ impl SecurityPolicy {
                 network: NetworkPolicy::Deny,
                 filesystem: FilesystemScope::WorkspaceOnly,
                 limits: ResourceLimits {
-                    wall_time_seconds: 120,
+                    wall_time_seconds: 600,
                     max_output_bytes: 4 * 1024 * 1024,
                     max_processes: 64,
                     max_memory_bytes: 2 * 1024 * 1024 * 1024,
