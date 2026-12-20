@@ -298,4 +298,4 @@ The public Markdown and Rust analysis paths have dedicated libFuzzer targets. If
 
 ## Security profiles and sandbox support
 
-The external execution policy and its current platform support boundaries are described in [the sandbox backend contract and platform feasibility assessment](lint-sandbox-contract.md). A successful policy check or a local-profile execution is not a claim of OS isolation. Restricted and strict execution remain unavailable until a platform backend passes its adversarial conformance suite.
+The external execution policy and common backend contract are described in [the sandbox backend contract](lint-sandbox-contract.md). Platform-specific support decisions are recorded in [the sandbox platform feasibility assessment](lint-sandbox-platform-feasibility.md). A successful policy check or a local-profile execution is not a claim of OS isolation. Restricted and strict execution remain unavailable until a platform backend passes its adversarial conformance suite.
