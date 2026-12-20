@@ -562,6 +562,18 @@ fn commit_staged_fixes(
     staged: Vec<(PathBuf, String, String, usize)>,
     workspace: &Workspace,
 ) -> Result<usize, LintError> {
+    commit_staged_fixes_with_hook(staged, workspace, |_| {})
+}
+
+#[cfg(unix)]
+fn commit_staged_fixes_with_hook<F>(
+    staged: Vec<(PathBuf, String, String, usize)>,
+    workspace: &Workspace,
+    mut after_replace: F,
+) -> Result<usize, LintError>
+where
+    F: FnMut(&Path),
+{
     let count = staged.iter().map(|(_, _, _, edits)| *edits).sum();
     let backup_directory = tempfile::Builder::new()
         .prefix("primo-fix-backup-")
@@ -645,7 +657,10 @@ fn commit_staged_fixes(
 
     for (index, (path, original, updated, _)) in staged.into_iter().enumerate() {
         match workspace.replace_file_if_unchanged(&path, &original, &updated, None) {
-            Ok(identity) => applied.push((path, original, updated, identity)),
+            Ok(identity) => {
+                applied.push((path.clone(), original, updated, identity));
+                after_replace(&path);
+            }
             Err(error) => {
                 let mut rollback_failures = Vec::new();
                 for (applied_path, applied_original, applied_updated, identity) in
@@ -1139,6 +1154,69 @@ mod fix_transaction_tests {
         );
         assert_eq!(next_fix_backup_size(MAX_FIX_BACKUP_BYTES, 1), None);
         assert_eq!(next_fix_backup_size(u64::MAX, 1), None);
+    }
+
+    #[test]
+    fn failed_rollback_retains_original_recovery_snapshots() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("first.md");
+        let second = directory.path().join("second.md");
+        fs::write(&first, "first original").unwrap();
+        fs::write(&second, "second user edit").unwrap();
+        let workspace = Workspace::open(directory.path()).unwrap();
+
+        let error = commit_staged_fixes_with_hook(
+            vec![
+                (
+                    first.clone(),
+                    "first original".to_owned(),
+                    "first replacement".to_owned(),
+                    1,
+                ),
+                (
+                    second.clone(),
+                    "second original".to_owned(),
+                    "second replacement".to_owned(),
+                    1,
+                ),
+            ],
+            &workspace,
+            |path| {
+                if path == first {
+                    fs::write(path, "concurrent edit").unwrap();
+                }
+            },
+        )
+        .unwrap_err();
+
+        let LintError::FixApplication(message) = error else {
+            panic!("expected a fix application error");
+        };
+        let retained_path = message
+            .split("recovery snapshots retained at ")
+            .nth(1)
+            .and_then(|value| value.split(" (").next())
+            .map(PathBuf::from)
+            .expect("recovery directory should be reported");
+
+        assert_eq!(
+            fs::read_to_string(&first).unwrap(),
+            "concurrent edit"
+        );
+        assert_eq!(
+            fs::read_to_string(&second).unwrap(),
+            "second user edit"
+        );
+        assert_eq!(
+            fs::read_to_string(retained_path.join("first.md")).unwrap(),
+            "first original"
+        );
+        assert_eq!(
+            fs::read_to_string(retained_path.join("second.md")).unwrap(),
+            "second user edit"
+        );
+
+        fs::remove_dir_all(retained_path).unwrap();
     }
 
     #[test]
