@@ -714,7 +714,7 @@ mod tests {
 }
 
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod entry_metadata_tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink};
