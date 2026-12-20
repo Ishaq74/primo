@@ -20,6 +20,12 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+#[cfg(unix)]
+use std::{
+    io::Write,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
 use crate::limits::MAX_SOURCE_FILE_BYTES;
 
 #[cfg(unix)]
@@ -29,6 +35,33 @@ pub(crate) enum UnixEntryKind {
     RegularFile,
     Symlink,
     Other,
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct FileIdentity {
+    device: u64,
+    inode: u64,
+    owner: u32,
+    group: u32,
+    mode: u32,
+    links: u64,
+}
+
+#[cfg(unix)]
+impl FileIdentity {
+    fn from_metadata(metadata: &fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            owner: metadata.uid(),
+            group: metadata.gid(),
+            mode: metadata.mode(),
+            links: metadata.nlink(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -512,6 +545,259 @@ impl Workspace {
         }
     }
 
+    /// Atomically replaces a regular file only if its contents still match
+    /// the analyzed snapshot and its identity stays stable during preparation.
+    ///
+    /// The temporary file is created in the same opened parent directory, so
+    /// the final rename stays on one filesystem and never resolves a path
+    /// outside the pinned workspace. The final identity and content check
+    /// narrows the concurrent-writer window; it cannot prevent a hostile
+    /// process from racing the final check itself.
+    #[cfg(unix)]
+    pub(crate) fn replace_file_if_unchanged(
+        &self,
+        path: &Path,
+        expected_content: &str,
+        replacement: &str,
+        expected_identity: Option<FileIdentity>,
+    ) -> io::Result<FileIdentity> {
+        use std::{
+            ffi::CString,
+            os::{
+                fd::{AsRawFd, FromRawFd, OwnedFd},
+                unix::{ffi::OsStrExt, fs::MetadataExt},
+            },
+        };
+
+        static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+        let relative = self.relative_path(path)?;
+        let parent = relative.parent().unwrap_or_else(|| Path::new(""));
+        let directory = self.open_unix_directory_relative(parent)?;
+        let file_name = relative.file_name().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "replacement path must identify a file",
+            )
+        })?;
+        let file_name_c = CString::new(file_name.as_bytes()).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "replacement path contains a NUL byte",
+            )
+        })?;
+
+        let original = Self::open_unix_child(&directory, file_name, false)?;
+        let original_metadata = original.metadata()?;
+        let original_identity = FileIdentity::from_metadata(&original_metadata);
+        if expected_identity.is_some_and(|expected| expected != original_identity) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "source file identity changed since the previous fix operation",
+            ));
+        }
+        if !original_metadata.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "refusing to replace a non-regular workspace entry",
+            ));
+        }
+        if original_metadata.nlink() > 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "refusing to replace a file with multiple hard links",
+            ));
+        }
+        // Replacing a file owned by another user would silently change its
+        // ownership. Refuse rather than claim metadata preservation we cannot
+        // guarantee without elevated privileges.
+        // SAFETY: geteuid has no preconditions and returns the effective uid.
+        let effective_uid = unsafe { libc::geteuid() };
+        if original_metadata.uid() != effective_uid {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "refusing to replace a file not owned by the current user",
+            ));
+        }
+        let original_content = read_open_file(original.try_clone()?)?;
+        if original_content != expected_content {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "source changed since analysis; refusing to apply the fix",
+            ));
+        }
+
+        let temporary_name = loop {
+            let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let candidate = CString::new(format!(".primo-fix-{}-{id}", std::process::id()))
+                .expect("generated temporary name contains no NUL bytes");
+            // SAFETY: directory is a live directory descriptor; candidate is
+            // NUL-terminated; openat creates a new entry without following a
+            // final symlink and fails if the name already exists.
+            let descriptor = unsafe {
+                libc::openat(
+                    directory.as_raw_fd(),
+                    candidate.as_ptr(),
+                    libc::O_WRONLY
+                        | libc::O_CREAT
+                        | libc::O_EXCL
+                        | libc::O_CLOEXEC
+                        | libc::O_NOFOLLOW,
+                    0o600,
+                )
+            };
+            if descriptor >= 0 {
+                break (candidate, descriptor);
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                continue;
+            }
+            return Err(error);
+        };
+        let (temporary_name, descriptor) = temporary_name;
+        // SAFETY: openat returned a new descriptor uniquely owned here.
+        let owned = unsafe { OwnedFd::from_raw_fd(descriptor) };
+        let mut temporary = File::from(owned);
+
+        let stage_result = (|| {
+            // SAFETY: temporary is a live file descriptor and the original
+            // file's uid/gid were read from its open descriptor.
+            let chown_result = unsafe {
+                libc::fchown(
+                    temporary.as_raw_fd(),
+                    original_metadata.uid(),
+                    original_metadata.gid(),
+                )
+            };
+            if chown_result < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: temporary is a live file descriptor and mode is masked
+            // to permission/special bits from the original regular file.
+            let chmod_result = unsafe {
+                libc::fchmod(
+                    temporary.as_raw_fd(),
+                    (original_metadata.mode() & 0o7777) as libc::mode_t,
+                )
+            };
+            if chmod_result < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            temporary.write_all(replacement.as_bytes())?;
+            temporary.sync_all()
+        })();
+        if let Err(error) = stage_result {
+            let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
+            return Err(error);
+        }
+
+        // Re-open by the pinned parent handle immediately before replacement.
+        // Comparing both inode identity and bytes prevents overwriting an edit
+        // or a same-content file that another process substituted.
+        let latest = match Self::open_unix_child(&directory, file_name, false) {
+            Ok(file) => file,
+            Err(error) => {
+                let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
+                return Err(error);
+            }
+        };
+        let latest_metadata = match latest.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
+                return Err(error);
+            }
+        };
+        let latest_content = match read_open_file(latest) {
+            Ok(content) => content,
+            Err(error) => {
+                let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
+                return Err(error);
+            }
+        };
+        if FileIdentity::from_metadata(&latest_metadata) != original_identity
+            || latest_content != expected_content
+        {
+            let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "source was replaced or edited during fix preparation",
+            ));
+        }
+
+        let replacement_metadata = match temporary.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
+                return Err(error);
+            }
+        };
+        let replacement_identity = FileIdentity::from_metadata(&replacement_metadata);
+        let named_temporary = Self::open_unix_child(
+            &directory,
+            std::ffi::OsStr::from_bytes(temporary_name.as_bytes()),
+            false,
+        )?;
+        let named_temporary_metadata = match named_temporary.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
+                return Err(error);
+            }
+        };
+        let named_temporary_content = match read_open_file(named_temporary) {
+            Ok(content) => content,
+            Err(error) => {
+                let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
+                return Err(error);
+            }
+        };
+        if FileIdentity::from_metadata(&named_temporary_metadata) != replacement_identity
+            || named_temporary_content != replacement
+        {
+            let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "temporary fix file changed before installation",
+            ));
+        }
+
+        // SAFETY: both names are single components relative to the same live
+        // directory descriptor. renameat replaces the directory entry itself;
+        // it does not follow a symlink at the destination.
+        let rename_result = unsafe {
+            libc::renameat(
+                directory.as_raw_fd(),
+                temporary_name.as_ptr(),
+                directory.as_raw_fd(),
+                file_name_c.as_ptr(),
+            )
+        };
+        if rename_result < 0 {
+            let error = io::Error::last_os_error();
+            let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
+            return Err(error);
+        }
+
+        let installed = Self::open_unix_child(&directory, file_name, false)?;
+        let installed_metadata = installed.metadata()?;
+        let installed_content = read_open_file(installed)?;
+        if FileIdentity::from_metadata(&installed_metadata) != replacement_identity
+            || installed_content != replacement
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "replacement was changed by another process during installation",
+            ));
+        }
+
+        // The file contents were synced before the atomic rename. A directory
+        // sync is not uniformly supported across Unix filesystems, so this
+        // operation does not claim power-loss durability.
+        Ok(replacement_identity)
+    }
+
     /// Reads a regular source file through the pinned workspace root.
     ///
     /// The input may be absolute (as returned by current discovery) or
@@ -613,10 +899,182 @@ impl Workspace {
     }
 }
 
+#[cfg(unix)]
+fn read_open_file(mut file: File) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    Read::take(&mut file, MAX_SOURCE_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_SOURCE_FILE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "source file exceeds the configured analysis limit",
+        ));
+    }
+    String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+#[cfg(unix)]
+fn unlinkat_if_same_file(
+    directory: &File,
+    name: &std::ffi::CStr,
+    opened_file: &File,
+) -> io::Result<()> {
+    use std::{os::fd::AsRawFd, os::unix::ffi::OsStrExt};
+
+    let expected = FileIdentity::from_metadata(&opened_file.metadata()?);
+    let named_file = Workspace::open_unix_child(
+        directory,
+        std::ffi::OsStr::from_bytes(name.to_bytes()),
+        false,
+    )?;
+    if FileIdentity::from_metadata(&named_file.metadata()?) != expected {
+        return Ok(());
+    }
+
+    // SAFETY: the name was just opened without following symlinks and matched
+    // the still-open temporary file's identity; unlinkat removes only that
+    // directory entry and never follows a link.
+    let result = unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) };
+    if result < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_is_atomic_and_preserves_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("README.md");
+        fs::write(&path, "original").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        let workspace = Workspace::open(directory.path()).unwrap();
+
+        workspace
+            .replace_file_if_unchanged(&path, "original", "replacement", None)
+            .unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "replacement");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_stays_inside_the_pinned_root_after_path_replacement() {
+        use std::os::unix::fs::symlink;
+
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("project");
+        let moved_root = parent.path().join("project-moved");
+        let outside = parent.path().join("outside");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(root.join("README.md"), "inside").unwrap();
+        fs::write(outside.join("README.md"), "outside").unwrap();
+        let workspace = Workspace::open(&root).unwrap();
+
+        fs::rename(&root, &moved_root).unwrap();
+        symlink(&outside, &root).unwrap();
+
+        workspace
+            .replace_file_if_unchanged(&root.join("README.md"), "inside", "updated", None)
+            .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(moved_root.join("README.md")).unwrap(),
+            "updated"
+        );
+        assert_eq!(
+            fs::read_to_string(outside.join("README.md")).unwrap(),
+            "outside"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_refuses_a_concurrent_content_change() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("README.md");
+        fs::write(&path, "user edit").unwrap();
+        let workspace = Workspace::open(directory.path()).unwrap();
+
+        let error = workspace
+            .replace_file_if_unchanged(&path, "analyzed version", "replacement", None)
+            .unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "user edit");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollback_identity_rejects_a_same_content_replacement() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("README.md");
+        let previous = directory.path().join("previous.md");
+        fs::write(&path, "original").unwrap();
+        let workspace = Workspace::open(directory.path()).unwrap();
+
+        let identity = workspace
+            .replace_file_if_unchanged(&path, "original", "replacement", None)
+            .unwrap();
+        fs::rename(&path, &previous).unwrap();
+        fs::write(&path, "replacement").unwrap();
+
+        let error = workspace
+            .replace_file_if_unchanged(&path, "replacement", "original", Some(identity))
+            .unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "replacement");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_refuses_files_with_multiple_hard_links() {
+        use std::fs::hard_link;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("README.md");
+        let alias = directory.path().join("alias.md");
+        fs::write(&path, "original").unwrap();
+        hard_link(&path, &alias).unwrap();
+        let workspace = Workspace::open(directory.path()).unwrap();
+
+        assert!(workspace
+            .replace_file_if_unchanged(&path, "original", "replacement", None)
+            .is_err());
+        assert_eq!(fs::read_to_string(&alias).unwrap(), "original");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_refuses_a_symlink_target() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let path = directory.path().join("README.md");
+        let outside_path = outside.path().join("secret.md");
+        fs::write(&outside_path, "outside").unwrap();
+        symlink(&outside_path, &path).unwrap();
+        let workspace = Workspace::open(directory.path()).unwrap();
+
+        assert!(workspace
+            .replace_file_if_unchanged(&path, "outside", "replacement", None)
+            .is_err());
+        assert_eq!(fs::read_to_string(&outside_path).unwrap(), "outside");
+    }
 
     #[test]
     fn reads_files_relative_to_the_pinned_root() {
