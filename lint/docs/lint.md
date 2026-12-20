@@ -190,6 +190,25 @@ Severities:
 
 A preference or recommendation is not automatically a technical error.
 
+## External execution boundary
+
+Every Cargo verification command is submitted as a structured request to the internal `ExecutionBroker`. The broker is the sole production owner of process creation, output capture, timeout handling, cancellation, and best-effort child cleanup. Analyzer code cannot construct a `Command` directly.
+
+The broker currently runs the explicit Cargo executable with structured arguments and inherits the host environment for compatibility. It is not a sandbox: it does not yet sanitize environment variables, constrain filesystem access, or deny network access. Those controls belong to the subsequent Cargo-environment and platform-backend work. Unix process-group termination and Windows `taskkill /T` remain best-effort lifecycle controls, not guarantees against detached descendants.
+
+Library callers can cancel an in-progress request from another thread by cloning its cancellation handle before calling `LintEngine::run`:
+
+```rust
+use primo_lint::{CancellationToken, LintEngine, LintRequest};
+
+let cancellation = CancellationToken::new();
+let mut request = LintRequest::new(".");
+request.cancellation = cancellation.clone();
+
+// Another thread may call cancellation.cancel() while run() is executing.
+let _ = LintEngine::new().run(request);
+```
+
 ## Analyzer behavior
 
 Diagnostics are sorted deterministically by path, line, column, rule identifier, and message. Markdown is parsed structurally with source offsets and a single-pass line index. Unsupported C0/DEL control characters are normalized to one-byte spaces for parsing, preserving offsets against the original file and preventing malformed control sequences from crashing the parser. MD019 detects repeated spaces after ATX heading markers and offers a safe whitespace-only correction. Local links are checked against the filesystem; repeated references to the same Markdown target reuse one parsed heading index. Heading fragments use generated lowercase slugs, with numeric suffixes for duplicate headings. External URLs are not fetched.

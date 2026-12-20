@@ -227,9 +227,7 @@ impl ProcessRunner for SystemProcessRunner {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        match request.environment {
-            EnvironmentPolicy::InheritHost => {}
-        }
+        let _environment_policy = request.environment;
 
         #[cfg(unix)]
         {
@@ -241,14 +239,28 @@ impl ProcessRunner for SystemProcessRunner {
             program,
             message: error.to_string(),
         })?;
-        let stdout = child.stdout.take().ok_or_else(|| ExecutionError::Io {
-            stage: "creating stdout pipe",
-            message: "pipe was not created".to_owned(),
-        })?;
-        let stderr = child.stderr.take().ok_or_else(|| ExecutionError::Io {
-            stage: "creating stderr pipe",
-            message: "pipe was not created".to_owned(),
-        })?;
+        let stdout = match child.stdout.take() {
+            Some(stdout) => stdout,
+            None => {
+                terminate_process_tree(&mut child);
+                let _ = child.wait();
+                return Err(ExecutionError::Io {
+                    stage: "creating stdout pipe",
+                    message: "pipe was not created".to_owned(),
+                });
+            }
+        };
+        let stderr = match child.stderr.take() {
+            Some(stderr) => stderr,
+            None => {
+                terminate_process_tree(&mut child);
+                let _ = child.wait();
+                return Err(ExecutionError::Io {
+                    stage: "creating stderr pipe",
+                    message: "pipe was not created".to_owned(),
+                });
+            }
+        };
         let stdout_limit = request.max_output_bytes;
         let stderr_limit = request.max_output_bytes;
         let stdout_reader = thread::spawn(move || read_bounded(stdout, stdout_limit));
@@ -304,7 +316,7 @@ impl ProcessRunner for SystemProcessRunner {
                 message: error.to_string(),
             })?;
 
-        if cancelled {
+        if cancelled || request.cancellation.is_cancelled() {
             return Err(ExecutionError::Cancelled);
         }
         if timed_out {

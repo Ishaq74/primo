@@ -1,6 +1,8 @@
 use crate::limits::{MAX_DIAGNOSTICS_PER_ANALYZER, MAX_SOURCE_FILE_BYTES};
 use crate::model::{AnalyzerResult, AnalyzerStatus, Diagnostic, FindingKind, Severity};
-use crate::execution::{CancellationToken, ExecutionBroker, ExecutionError, ExecutionOutput, ExecutionRequest};
+use crate::execution::{
+    CancellationToken, ExecutionBroker, ExecutionError, ExecutionOutput, ExecutionRequest,
+};
 use crate::security::{ExecutionDecision, PolicyError};
 use serde_json::Value;
 use std::{
