@@ -144,7 +144,7 @@ The report contains a versioned schema, summary, diagnostics, and one result per
 
 ### Security policy model
 
-The library API separates the requested profile, caller permission, backend capabilities, and effective guarantees. The default request does not authorize external commands. The default network policy is deny; if the active backend cannot enforce that restriction, authorization fails closed. The policy's default wall-time ceiling is 600 seconds; the functional Cargo timeout defaults to 120 seconds and cannot exceed that security ceiling.
+The library API separates the requested profile, caller permission, sandbox assessment, and effective guarantees. A SandboxAssessment records requested, available, activated, and verified capabilities independently; verified capabilities must be a subset of activated capabilities, which must be a subset of available capabilities. Authorization rejects mismatched or inconsistent assessments and requires every profile capability to be verified. The default request does not authorize external commands. The default network policy is deny; if the active backend cannot enforce that restriction, authorization fails closed. The policy's default wall-time ceiling is 600 seconds; the functional Cargo timeout defaults to 120 seconds and cannot exceed that security ceiling.
 
 A local execution is intentionally unconfined: it uses the host filesystem permissions and has no sandbox guarantee. To opt in to that behavior, both execution and network access must be explicitly authorized:
 
@@ -165,7 +165,7 @@ let report = LintEngine::new().run(request)?;
 
 The previous public field `LintRequest::trust_cargo_execution` has been removed. Migrate it by replacing `true` with the explicit `execution_permission` and selecting a profile and network policy. This is an intentional API change: a boolean must not silently stand in for consent, network policy, and isolation.
 
-`restricted` requires verified network, workspace-filesystem, process-tree, and resource controls. `strict` additionally requires syscall filtering and a verified backend. No production sandbox backend is available yet, so both profiles currently refuse external execution even when the caller grants permission. The policy model does not claim that requested guarantees have been activated: the execution decision carries separately reported effective guarantees.
+`restricted` requires verified network, workspace-filesystem, process-tree, resource, and privilege-reduction controls plus a verified backend. `strict` additionally requires syscall filtering. No production OS sandbox backend is available yet, so both profiles currently refuse external execution even when the caller grants permission. The current backend reports only Primo's controlled process environment; it makes no OS isolation claim. Platform feasibility and the backend contract are documented in [lint-sandbox-platform-feasibility.md](lint-sandbox-platform-feasibility.md).
 
 Repository configuration cannot select a security profile, grant execution permission, allow network access, or weaken resource limits. These controls belong to the trusted caller and the future sandbox backend, not `.primo/lint.toml`.
 
