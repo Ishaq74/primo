@@ -949,6 +949,36 @@ mod fix_transaction_tests {
     use std::fs;
 
     #[test]
+    fn rollback_preserves_a_concurrent_edit_and_leaves_the_original_backup() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("README.md");
+        let backup_directory = directory.path().join(".backup");
+        fs::create_dir(&backup_directory).unwrap();
+        let backup_path = backup_directory.join("README.md");
+        let temporary_path = directory.path().join(".temporary");
+
+        fs::write(&path, "user edit").unwrap();
+        fs::write(&backup_path, "original").unwrap();
+
+        let mut prepared = [PreparedFix {
+            path: path.clone(),
+            temporary_path,
+            backup_directory: backup_directory.clone(),
+            backup_path: backup_path.clone(),
+            original_content: "original".to_owned(),
+            replacement_content: "updated".to_owned(),
+            original_backed_up: true,
+            replacement_installed: true,
+        }];
+
+        let failures = rollback_prepared_fixes(&mut prepared);
+
+        assert!(!failures.is_empty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "user edit");
+        assert_eq!(fs::read_to_string(&backup_path).unwrap(), "original");
+    }
+
+    #[test]
     fn rollback_restores_original_file_after_replacement_installation() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("README.md");
