@@ -112,11 +112,15 @@ impl MountPlan {
 
 fn validate_source_directory(source: &Path) -> Result<PathBuf, MountPlanError> {
     let mut current = PathBuf::new();
+    let mut has_name = false;
 
     for component in source.components() {
         match component {
             Component::RootDir => current.push(Path::new("/")),
-            Component::Normal(name) => current.push(name),
+            Component::Normal(name) => {
+                current.push(name);
+                has_name = true;
+            },
             Component::CurDir | Component::ParentDir | Component::Prefix(_) => {
                 return Err(MountPlanError::InvalidSourcePath);
             }
@@ -130,6 +134,10 @@ fn validate_source_directory(source: &Path) -> Result<PathBuf, MountPlanError> {
         if !metadata.is_dir() {
             return Err(MountPlanError::SourceIsNotDirectory);
         }
+    }
+
+    if !has_name {
+        return Err(MountPlanError::InvalidSourcePath);
     }
 
     fs::canonicalize(source)
@@ -216,6 +224,16 @@ mod tests {
                 MountAccess::ReadOnly,
             ),
             Err(MountPlanError::RelativeDestination)
+        );
+    }
+
+    #[test]
+    fn rejects_root_as_a_mount_source() {
+        let mut plan = MountPlan::default();
+
+        assert_eq!(
+            plan.add(Path::new("/"), Path::new("/host"), MountAccess::ReadOnly),
+            Err(MountPlanError::InvalidSourcePath)
         );
     }
 
