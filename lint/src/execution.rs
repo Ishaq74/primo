@@ -5,9 +5,7 @@
 //! still execute with the host user's filesystem and network permissions in
 //! the local profile; platform isolation is a separate layer.
 
-use crate::security::{
-    BackendCapabilities, ExecutionDecision, ExternalOperation,
-};
+use crate::security::{BackendCapabilities, ExecutionDecision, ExternalOperation};
 use std::{
     collections::BTreeMap,
     env,
