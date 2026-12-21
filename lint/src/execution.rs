@@ -1407,7 +1407,7 @@ edition = "2021"
         let directory = tempfile::tempdir().unwrap();
         fs::write(
             directory.path().join("Cargo.toml"),
-            "[package]\\nname = \\"sandbox-fixture\\"\\nversion = \\"0.1.0\\"\\nedition = \\"2021\\"\\n",
+            "[package]\nname = \"sandbox-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
         )
         .unwrap();
         let request = ExecutionRequest::cargo(
