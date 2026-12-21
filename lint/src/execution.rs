@@ -1313,6 +1313,7 @@ mod tests {
                 Activated, Verified, Verified, Verified, Verified, Verified,
             ),
             executed: Arc::clone(&executed),
+            decisions: Arc::new(Mutex::new(Vec::new())),
         };
         let broker = ExecutionBroker::with_sandbox_backend(
             FakeRunner {
