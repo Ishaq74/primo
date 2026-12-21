@@ -1353,6 +1353,49 @@ edition = "2021"
     }
 
     #[test]
+    fn isolated_execution_is_owned_by_backend_not_host_runner() {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let executed = Arc::new(AtomicBool::new(false));
+        let broker = ExecutionBroker::with_sandbox_backend(
+            FakeRunner {
+                requests: Arc::clone(&requests),
+            },
+            FakeSandboxBackend {
+                capabilities: verified_backend_capabilities(),
+                executed: Arc::clone(&executed),
+            },
+        );
+        let decision = SecurityPolicy::for_profile(SecurityProfile::Restricted)
+            .authorize(
+                ExternalOperation::CargoVerification,
+                ExecutionPermission::Granted,
+                &verified_backend_capabilities(),
+            )
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("Cargo.toml"),
+            "[package]\\nname = \\"sandbox-fixture\\"\\nversion = \\"0.1.0\\"\\nedition = \\"2021\\"\\n",
+        )
+        .unwrap();
+        let request = ExecutionRequest::cargo(
+            ExternalOperation::CargoVerification,
+            directory.path(),
+            &["check"],
+            5,
+            1024,
+        )
+        .unwrap();
+
+        let output = broker.execute(&decision, request).unwrap();
+
+        assert!(executed.load(Ordering::SeqCst));
+        assert!(requests.lock().unwrap().is_empty());
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"isolated fake output");
+    }
+
+    #[test]
     fn broker_refuses_isolated_execution_without_a_backend() {
         let broker = ExecutionBroker::with_runner(FakeRunner {
             requests: Arc::new(Mutex::new(Vec::new())),
