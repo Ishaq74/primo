@@ -26,12 +26,12 @@ use std::{
 use tempfile::TempDir;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ExternalProgram {
+enum ExternalProgram {
     Cargo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EnvironmentPolicy {
+enum EnvironmentPolicy {
     CargoAllowlist,
 }
 
@@ -65,38 +65,6 @@ pub(crate) struct ExecutionRequest {
 }
 
 impl ExecutionRequest {
-    pub(crate) fn operation(&self) -> ExternalOperation {
-        self.operation
-    }
-
-    pub(crate) fn program(&self) -> ExternalProgram {
-        self.program
-    }
-
-    pub(crate) fn arguments(&self) -> &[OsString] {
-        &self.arguments
-    }
-
-    pub(crate) fn manifest_path(&self) -> &Path {
-        &self.manifest_path
-    }
-
-    pub(crate) fn environment_policy(&self) -> EnvironmentPolicy {
-        self.environment
-    }
-
-    pub(crate) fn timeout(&self) -> Duration {
-        self.timeout
-    }
-
-    pub(crate) fn max_output_bytes(&self) -> usize {
-        self.max_output_bytes
-    }
-
-    pub(crate) fn cancellation(&self) -> &CancellationToken {
-        &self.cancellation
-    }
-
     pub(crate) fn with_cancellation(mut self, cancellation: CancellationToken) -> Self {
         self.cancellation = cancellation;
         self
