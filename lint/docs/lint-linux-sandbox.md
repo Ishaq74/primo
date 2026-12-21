@@ -130,6 +130,7 @@ The current `SandboxBackend::execute` signature is not yet sufficient for a real
 
 Before implementing `linux_sandbox.rs`, the execution contract must be refactored so that:
 - the backend receives a typed, immutable description of the command, environment, paths, timeout, output bounds, and cancellation state without exposing mutable broker internals;
+- the backend receives the validated `ExecutionDecision`, including the exact `ResourceLimits`, network policy, filesystem scope, and isolation requirements selected by the caller; it must not replace configured limits with hard-coded values;
 - the backend can construct the complete sandbox launch specification, including host-to-sandbox path mapping and the trusted launcher;
 - process supervision supports the backend's pre-exec requirements (notably cgroup placement before untrusted code can run), bounded output, cancellation, timeout, and complete descendant teardown;
 - the broker cannot accidentally fall back to invoking the host Cargo executable for a request that requires isolation.
