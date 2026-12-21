@@ -6,7 +6,7 @@
 //! the local profile; platform isolation is a separate layer.
 
 use crate::security::{
-    BackendCapabilities, ExecutionDecision, ExternalOperation, IsolationRequirements,
+    BackendCapabilities, ExecutionDecision, ExternalOperation,
 };
 use std::{
     collections::BTreeMap,
