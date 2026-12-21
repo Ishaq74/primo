@@ -217,19 +217,20 @@ pub(crate) trait ProcessRunner: Send + Sync {
     fn run(&self, request: &ExecutionRequest) -> Result<ExecutionOutput, ExecutionError>;
 }
 
-/// OS backends own the isolation boundary and process launch for restricted
-/// operations. They must activate and verify every requested control before
-/// delegating process creation to the supplied runner.
+/// OS backends own the complete isolation boundary and process lifecycle for
+/// restricted operations. They must prepare and launch the final command inside
+/// that boundary; the broker's host process runner is deliberately unavailable.
 pub(crate) trait SandboxBackend: Send + Sync {
     /// Return the backend's current evidence, not merely platform support.
     fn capabilities(&self) -> BackendCapabilities;
 
-    /// Run only after all requested controls are active and verified. A backend
-    /// must fail closed and must never call the runner after partial setup.
+    /// Prepare, launch, supervise, and tear down an isolated execution.
+    ///
+    /// Implementations must fail closed: they must not launch the host command
+    /// as a fallback if any setup or verification step fails.
     fn execute(
         &self,
         request: &ExecutionRequest,
-        runner: &dyn ProcessRunner,
         requirements: IsolationRequirements,
     ) -> Result<ExecutionOutput, ExecutionError>;
 }
@@ -286,7 +287,7 @@ impl ExecutionBroker {
             if !backend.capabilities().satisfies(requirements) {
                 return Err(ExecutionError::SandboxCapabilitiesUnverified);
             }
-            return backend.execute(&request, self.runner.as_ref(), requirements);
+            return backend.execute(&request, requirements);
         }
         self.runner.run(&request)
     }
@@ -1248,15 +1249,24 @@ mod tests {
 
         fn execute(
             &self,
-            request: &ExecutionRequest,
-            runner: &dyn ProcessRunner,
+            _request: &ExecutionRequest,
             requirements: IsolationRequirements,
         ) -> Result<ExecutionOutput, ExecutionError> {
             if !self.capabilities.satisfies(requirements) {
                 return Err(ExecutionError::SandboxCapabilitiesUnverified);
             }
             self.executed.store(true, Ordering::SeqCst);
-            runner.run(request)
+            Ok(ExecutionOutput {
+                status: ProcessStatus {
+                    success: true,
+                    code: Some(0),
+                    signal: None,
+                },
+                stdout: b"isolated fake output".to_vec(),
+                stderr: Vec::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+            })
         }
     }
 
