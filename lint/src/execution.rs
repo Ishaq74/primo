@@ -231,7 +231,7 @@ pub(crate) trait SandboxBackend: Send + Sync {
     fn execute(
         &self,
         request: &ExecutionRequest,
-        requirements: IsolationRequirements,
+        decision: &ExecutionDecision,
     ) -> Result<ExecutionOutput, ExecutionError>;
 }
 
@@ -287,7 +287,7 @@ impl ExecutionBroker {
             if !backend.capabilities().satisfies(requirements) {
                 return Err(ExecutionError::SandboxCapabilitiesUnverified);
             }
-            return backend.execute(&request, requirements);
+            return backend.execute(&request, decision);
         }
         self.runner.run(&request)
     }
@@ -1240,6 +1240,7 @@ mod tests {
     struct FakeSandboxBackend {
         capabilities: BackendCapabilities,
         executed: Arc<AtomicBool>,
+        decisions: Arc<Mutex<Vec<ExecutionDecision>>>,
     }
 
     impl SandboxBackend for FakeSandboxBackend {
@@ -1250,11 +1251,12 @@ mod tests {
         fn execute(
             &self,
             _request: &ExecutionRequest,
-            requirements: IsolationRequirements,
+            decision: &ExecutionDecision,
         ) -> Result<ExecutionOutput, ExecutionError> {
-            if !self.capabilities.satisfies(requirements) {
+            if !self.capabilities.satisfies(decision.requirements()) {
                 return Err(ExecutionError::SandboxCapabilitiesUnverified);
             }
+            self.decisions.lock().unwrap().push(*decision);
             self.executed.store(true, Ordering::SeqCst);
             Ok(ExecutionOutput {
                 status: ProcessStatus {
@@ -1356,6 +1358,7 @@ edition = "2021"
     fn isolated_execution_is_owned_by_backend_not_host_runner() {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let executed = Arc::new(AtomicBool::new(false));
+        let received_decisions = Arc::new(Mutex::new(Vec::new()));
         let broker = ExecutionBroker::with_sandbox_backend(
             FakeRunner {
                 requests: Arc::clone(&requests),
@@ -1363,9 +1366,18 @@ edition = "2021"
             FakeSandboxBackend {
                 capabilities: verified_backend_capabilities(),
                 executed: Arc::clone(&executed),
+                decisions: Arc::clone(&received_decisions),
             },
         );
+        let limits = crate::security::ResourceLimits {
+            wall_time_seconds: 30,
+            max_output_bytes: 2048,
+            max_processes: 7,
+            max_memory_bytes: 256 * 1024 * 1024,
+            max_disk_bytes: 512 * 1024 * 1024,
+        };
         let decision = SecurityPolicy::for_profile(SecurityProfile::Restricted)
+            .with_resource_limits(limits)
             .authorize(
                 ExternalOperation::CargoVerification,
                 ExecutionPermission::Granted,
@@ -1391,6 +1403,17 @@ edition = "2021"
 
         assert!(executed.load(Ordering::SeqCst));
         assert!(requests.lock().unwrap().is_empty());
+        let received = received_decisions.lock().unwrap();
+        assert_eq!(received.as_slice(), &[decision]);
+        assert_eq!(received[0].resource_limits(), limits);
+        assert_eq!(
+            received[0].network_policy(),
+            crate::security::NetworkPolicy::Deny
+        );
+        assert_eq!(
+            received[0].filesystem_scope(),
+            crate::security::FilesystemScope::WorkspaceOnly
+        );
         assert!(output.status.success());
         assert_eq!(output.stdout, b"isolated fake output");
     }
