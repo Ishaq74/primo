@@ -49,6 +49,7 @@ pub(crate) enum MountPlanError {
     SourceUnavailable(String),
     SourceConflict(PathBuf),
     DestinationConflict(PathBuf),
+    PathOutsideMount(PathBuf),
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -111,6 +112,23 @@ impl MountPlan {
 
     pub(crate) fn mounts(&self) -> &[BindMount] {
         &self.mounts
+    }
+
+    /// Translate an existing host path into the destination of its declared
+    /// mount. Canonicalization prevents lexical prefixes and symlinks from
+    /// smuggling a path from outside the mounted source tree.
+    pub(crate) fn map_path(&self, host_path: &Path) -> Result<PathBuf, MountPlanError> {
+        let canonical = fs::canonicalize(host_path)
+            .map_err(|error| MountPlanError::SourceUnavailable(error.to_string()))?;
+        let mount = self
+            .mounts
+            .iter()
+            .find(|mount| canonical.starts_with(&mount.source))
+            .ok_or_else(|| MountPlanError::PathOutsideMount(canonical.clone()))?;
+        let relative = canonical
+            .strip_prefix(&mount.source)
+            .map_err(|_| MountPlanError::PathOutsideMount(canonical.clone()))?;
+        Ok(mount.destination.join(relative))
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -350,6 +368,63 @@ mod tests {
             plan.add(&target, Path::new("/build-target"), MountAccess::ReadWrite),
             Err(MountPlanError::SourceConflict(
                 fs::canonicalize(workspace.path()).unwrap()
+            ))
+        );
+    }
+
+    #[test]
+    fn maps_only_canonical_paths_inside_declared_mounts() {
+        let workspace = tempfile::tempdir().unwrap();
+        let source = workspace.path().join("src");
+        fs::create_dir(&source).unwrap();
+        let manifest = source.join("lib.rs");
+        fs::write(&manifest, "pub fn example() {}").unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_file = outside.path().join("secret.txt");
+        fs::write(&outside_file, "secret").unwrap();
+
+        let mut plan = MountPlan::default();
+        plan.add(
+            workspace.path(),
+            Path::new("/workspace"),
+            MountAccess::ReadOnly,
+        )
+        .unwrap();
+
+        assert_eq!(
+            plan.map_path(&manifest).unwrap(),
+            Path::new("/workspace/src/lib.rs")
+        );
+        assert_eq!(
+            plan.map_path(&outside_file),
+            Err(MountPlanError::PathOutsideMount(
+                fs::canonicalize(&outside_file).unwrap()
+            ))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_symlink_paths_that_resolve_outside_a_declared_mount() {
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.txt");
+        fs::write(&secret, "secret").unwrap();
+        let link = workspace.path().join("escape");
+        symlink(&secret, &link).unwrap();
+
+        let mut plan = MountPlan::default();
+        plan.add(
+            workspace.path(),
+            Path::new("/workspace"),
+            MountAccess::ReadOnly,
+        )
+        .unwrap();
+
+        assert_eq!(
+            plan.map_path(&link),
+            Err(MountPlanError::PathOutsideMount(
+                fs::canonicalize(&secret).unwrap()
             ))
         );
     }
