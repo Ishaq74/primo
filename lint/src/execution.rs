@@ -62,6 +62,37 @@ pub(crate) struct ExecutionRequest {
     cancellation: CancellationToken,
 }
 
+/// Immutable, typed description of the requested Cargo launch.
+///
+/// This is intent, not yet a host-resolved command: the backend must resolve
+/// trusted executables and map every host path into its own mount namespace.
+#[derive(Debug, Clone)]
+pub(crate) struct ExecutionLaunchIntent {
+    pub(crate) operation: ExternalOperation,
+    pub(crate) program: ExternalProgram,
+    pub(crate) arguments: Vec<OsString>,
+    pub(crate) manifest_path: PathBuf,
+    pub(crate) environment: EnvironmentPolicy,
+    pub(crate) timeout: Duration,
+    pub(crate) max_output_bytes: usize,
+    pub(crate) cancellation: CancellationToken,
+}
+
+impl From<&ExecutionRequest> for ExecutionLaunchIntent {
+    fn from(request: &ExecutionRequest) -> Self {
+        Self {
+            operation: request.operation,
+            program: request.program,
+            arguments: request.arguments.clone(),
+            manifest_path: request.manifest_path.clone(),
+            environment: request.environment,
+            timeout: request.timeout,
+            max_output_bytes: request.max_output_bytes,
+            cancellation: request.cancellation.clone(),
+        }
+    }
+}
+
 impl ExecutionRequest {
     pub(crate) fn with_cancellation(mut self, cancellation: CancellationToken) -> Self {
         self.cancellation = cancellation;
@@ -228,7 +259,7 @@ pub(crate) trait SandboxBackend: Send + Sync {
     /// as a fallback if any setup or verification step fails.
     fn execute(
         &self,
-        request: &ExecutionRequest,
+        intent: &ExecutionLaunchIntent,
         decision: &ExecutionDecision,
     ) -> Result<ExecutionOutput, ExecutionError>;
 }
@@ -285,7 +316,8 @@ impl ExecutionBroker {
             if !backend.capabilities().satisfies(requirements) {
                 return Err(ExecutionError::SandboxCapabilitiesUnverified);
             }
-            return backend.execute(&request, decision);
+            let intent = ExecutionLaunchIntent::from(&request);
+            return backend.execute(&intent, decision);
         }
         self.runner.run(&request)
     }
@@ -1248,13 +1280,20 @@ mod tests {
 
         fn execute(
             &self,
-            _request: &ExecutionRequest,
+            intent: &ExecutionLaunchIntent,
             decision: &ExecutionDecision,
         ) -> Result<ExecutionOutput, ExecutionError> {
             if !self.capabilities.satisfies(decision.requirements()) {
                 return Err(ExecutionError::SandboxCapabilitiesUnverified);
             }
             self.decisions.lock().unwrap().push(*decision);
+            assert_eq!(intent.program, ExternalProgram::Cargo);
+            assert_eq!(intent.environment, EnvironmentPolicy::CargoAllowlist);
+            assert!(intent.manifest_path.is_absolute());
+            assert!(!intent.arguments.is_empty());
+            assert!(intent.timeout > Duration::ZERO);
+            assert!(intent.max_output_bytes > 0);
+            assert!(!intent.cancellation.is_cancelled());
             self.executed.store(true, Ordering::SeqCst);
             Ok(ExecutionOutput {
                 status: ProcessStatus {
