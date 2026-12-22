@@ -93,6 +93,26 @@ impl From<&ExecutionRequest> for ExecutionLaunchIntent {
     }
 }
 
+impl ExecutionLaunchIntent {
+    fn validate(&self, decision: &ExecutionDecision) -> Result<(), ExecutionError> {
+        if self.operation != decision.operation()
+            || !self.manifest_path.is_absolute()
+            || self.arguments.iter().any(|argument| argument.is_empty())
+            || self.timeout.is_zero()
+            || self.max_output_bytes == 0
+        {
+            return Err(ExecutionError::InvalidDecision);
+        }
+        match (self.program, self.environment) {
+            (ExternalProgram::Cargo, EnvironmentPolicy::CargoAllowlist) => {}
+        }
+        if self.cancellation.is_cancelled() {
+            return Err(ExecutionError::Cancelled);
+        }
+        Ok(())
+    }
+}
+
 impl ExecutionRequest {
     pub(crate) fn with_cancellation(mut self, cancellation: CancellationToken) -> Self {
         self.cancellation = cancellation;
@@ -317,6 +337,7 @@ impl ExecutionBroker {
                 return Err(ExecutionError::SandboxCapabilitiesUnverified);
             }
             let intent = ExecutionLaunchIntent::from(&request);
+            intent.validate(decision)?;
             return backend.execute(&intent, decision);
         }
         self.runner.run(&request)
