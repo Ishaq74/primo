@@ -1479,6 +1479,53 @@ edition = "2021"
     }
 
     #[test]
+    fn cancelled_isolated_intent_is_rejected_before_backend_dispatch() {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let executed = Arc::new(AtomicBool::new(false));
+        let broker = ExecutionBroker::with_sandbox_backend(
+            FakeRunner {
+                requests: Arc::clone(&requests),
+            },
+            FakeSandboxBackend {
+                capabilities: verified_backend_capabilities(),
+                executed: Arc::clone(&executed),
+                decisions: Arc::new(Mutex::new(Vec::new())),
+            },
+        );
+        let decision = SecurityPolicy::for_profile(SecurityProfile::Restricted)
+            .authorize(
+                ExternalOperation::CargoVerification,
+                ExecutionPermission::Granted,
+                &verified_backend_capabilities(),
+            )
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("Cargo.toml"),
+            "[package]\nname = \"cancelled-sandbox-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        let token = CancellationToken::new();
+        token.cancel();
+        let request = ExecutionRequest::cargo(
+            ExternalOperation::CargoVerification,
+            directory.path(),
+            &["check"],
+            5,
+            1024,
+        )
+        .unwrap()
+        .with_cancellation(token);
+
+        assert_eq!(
+            broker.execute(&decision, request),
+            Err(ExecutionError::Cancelled)
+        );
+        assert!(!executed.load(Ordering::SeqCst));
+        assert!(requests.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn broker_refuses_isolated_execution_without_a_backend() {
         let broker = ExecutionBroker::with_runner(FakeRunner {
             requests: Arc::new(Mutex::new(Vec::new())),
