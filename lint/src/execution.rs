@@ -24,12 +24,12 @@ use std::{
 use tempfile::TempDir;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ExternalProgram {
+pub(crate) enum ExternalProgram {
     Cargo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EnvironmentPolicy {
+pub(crate) enum EnvironmentPolicy {
     CargoAllowlist,
 }
 
