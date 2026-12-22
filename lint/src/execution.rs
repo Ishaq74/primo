@@ -1287,12 +1287,13 @@ mod tests {
                 return Err(ExecutionError::SandboxCapabilitiesUnverified);
             }
             self.decisions.lock().unwrap().push(*decision);
+            assert_eq!(intent.operation, ExternalOperation::CargoVerification);
             assert_eq!(intent.program, ExternalProgram::Cargo);
             assert_eq!(intent.environment, EnvironmentPolicy::CargoAllowlist);
             assert!(intent.manifest_path.is_absolute());
-            assert!(!intent.arguments.is_empty());
-            assert!(intent.timeout > Duration::ZERO);
-            assert!(intent.max_output_bytes > 0);
+            assert_eq!(intent.arguments, [OsString::from("check")]);
+            assert_eq!(intent.timeout, Duration::from_secs(5));
+            assert_eq!(intent.max_output_bytes, 1024);
             assert!(!intent.cancellation.is_cancelled());
             self.executed.store(true, Ordering::SeqCst);
             Ok(ExecutionOutput {
