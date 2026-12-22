@@ -126,10 +126,10 @@ The generic policy module remains platform-neutral. It must not infer Linux capa
 
 ### Execution interface prerequisite
 
-The current `SandboxBackend::execute` signature is not yet sufficient for a real backend. It receives an `ExecutionRequest` whose fields are private to `execution.rs`, and the supplied `ProcessRunner` currently resolves and launches Cargo directly. Calling that runner after preparing namespaces would therefore still start Cargo outside Bubblewrap; wrapping Cargo also requires sandbox-visible manifest/target paths and a launcher-aware process lifecycle.
+The execution contract now passes an immutable `ExecutionLaunchIntent` to `SandboxBackend::execute`, alongside the validated `ExecutionDecision`. The intent exposes the operation, Cargo program kind, argument vector, canonical manifest path, environment policy, timeout, output bound, and cancellation token. This is a typed description of the requested launch, not yet a host-resolved command: the backend must still resolve trusted executables, prepare the environment allowlist, map every host path into the sandbox, and construct the final launcher command. The generic `ProcessRunner` is deliberately not supplied to the backend and cannot be used as a host-execution fallback.
 
-Before implementing `linux_sandbox.rs`, the execution contract must be refactored so that:
-- the backend receives a typed, immutable description of the command, environment, paths, timeout, output bounds, and cancellation state without exposing mutable broker internals;
+The remaining execution contract work before implementing `linux_sandbox.rs` is:
+- resolve the immutable intent into a fully prepared launch specification with trusted executable, exact environment, cwd, target/temp paths, and host-to-sandbox path mappings;
 - the backend receives the validated `ExecutionDecision`, including the exact `ResourceLimits`, network policy, filesystem scope, and isolation requirements selected by the caller; it must not replace configured limits with hard-coded values;
 - the backend can construct the complete sandbox launch specification, including host-to-sandbox path mapping and the trusted launcher;
 - process supervision supports the backend's pre-exec requirements (notably cgroup placement before untrusted code can run), bounded output, cancellation, timeout, and complete descendant teardown;
