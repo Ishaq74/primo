@@ -1,0 +1,466 @@
+//! Validated, deterministic mount inputs for the Linux sandbox.
+//!
+//! This module deliberately does not launch Bubblewrap. It establishes the
+//! filesystem-plan boundary first; a runtime backend must still pin/verify
+//! sources and enforce namespaces, network, process and resource controls
+//! before it may advertise any sandbox capability.
+
+use std::{
+    fs,
+    os::unix::ffi::OsStrExt,
+    path::{Component, Path, PathBuf},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MountAccess {
+    ReadOnly,
+    ReadWrite,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BindMount {
+    source: PathBuf,
+    destination: PathBuf,
+    access: MountAccess,
+}
+
+impl BindMount {
+    pub(crate) fn source(&self) -> &Path {
+        &self.source
+    }
+
+    pub(crate) fn destination(&self) -> &Path {
+        &self.destination
+    }
+
+    pub(crate) fn access(&self) -> MountAccess {
+        self.access
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MountPlanError {
+    RelativeSource,
+    RelativeDestination,
+    InvalidSourcePath,
+    InvalidDestination,
+    SourceIsSymlink,
+    SourceIsNotDirectory,
+    SourceUnavailable(String),
+    SourceConflict(PathBuf),
+    DestinationConflict(PathBuf),
+    PathOutsideMount(PathBuf),
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct MountPlan {
+    mounts: Vec<BindMount>,
+}
+
+impl MountPlan {
+    /// Add one directory bind after validating its source and sandbox target.
+    ///
+    /// Sources are canonicalized once so the plan never retains caller-relative
+    /// spellings. Every path component is inspected without following a final
+    /// symlink; this rejects symlinked ancestors too. This is still not race-free
+    /// pinning: the backend must prevent replacement before mount activation.
+    pub(crate) fn add(
+        &mut self,
+        source: &Path,
+        destination: &Path,
+        access: MountAccess,
+    ) -> Result<(), MountPlanError> {
+        if !source.is_absolute() {
+            return Err(MountPlanError::RelativeSource);
+        }
+        if !destination.is_absolute() {
+            return Err(MountPlanError::RelativeDestination);
+        }
+        if !is_clean_destination(destination) {
+            return Err(MountPlanError::InvalidDestination);
+        }
+
+        let source = validate_source_directory(source)?;
+
+        for existing in &self.mounts {
+            if source == existing.source
+                || source.starts_with(&existing.source)
+                || existing.source.starts_with(&source)
+            {
+                return Err(MountPlanError::SourceConflict(existing.source.clone()));
+            }
+
+            if destination == existing.destination
+                || destination.starts_with(&existing.destination)
+                || existing.destination.starts_with(destination)
+            {
+                return Err(MountPlanError::DestinationConflict(
+                    existing.destination.clone(),
+                ));
+            }
+        }
+
+        self.mounts.push(BindMount {
+            source,
+            destination: destination.to_path_buf(),
+            access,
+        });
+        self.mounts
+            .sort_by(|left, right| left.destination.cmp(&right.destination));
+        Ok(())
+    }
+
+    pub(crate) fn mounts(&self) -> &[BindMount] {
+        &self.mounts
+    }
+
+    /// Translate an existing host path into the destination of its declared
+    /// mount. Canonicalization prevents lexical prefixes and symlinks from
+    /// smuggling a path from outside the mounted source tree.
+    pub(crate) fn map_path(&self, host_path: &Path) -> Result<PathBuf, MountPlanError> {
+        let canonical = fs::canonicalize(host_path)
+            .map_err(|error| MountPlanError::SourceUnavailable(error.to_string()))?;
+        let mount = self
+            .mounts
+            .iter()
+            .find(|mount| canonical.starts_with(&mount.source))
+            .ok_or_else(|| MountPlanError::PathOutsideMount(canonical.clone()))?;
+        let relative = canonical
+            .strip_prefix(&mount.source)
+            .map_err(|_| MountPlanError::PathOutsideMount(canonical.clone()))?;
+        Ok(mount.destination.join(relative))
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.mounts.is_empty()
+    }
+}
+
+fn validate_source_directory(source: &Path) -> Result<PathBuf, MountPlanError> {
+    let mut current = PathBuf::new();
+    let mut has_name = false;
+
+    for component in source.components() {
+        match component {
+            Component::RootDir => current.push(Path::new("/")),
+            Component::Normal(name) => {
+                current.push(name);
+                has_name = true;
+            }
+            Component::CurDir | Component::ParentDir | Component::Prefix(_) => {
+                return Err(MountPlanError::InvalidSourcePath);
+            }
+        }
+
+        let metadata = fs::symlink_metadata(&current)
+            .map_err(|error| MountPlanError::SourceUnavailable(error.to_string()))?;
+        if metadata.file_type().is_symlink() {
+            return Err(MountPlanError::SourceIsSymlink);
+        }
+        if !metadata.is_dir() {
+            return Err(MountPlanError::SourceIsNotDirectory);
+        }
+    }
+
+    if !has_name {
+        return Err(MountPlanError::InvalidSourcePath);
+    }
+
+    fs::canonicalize(source).map_err(|error| MountPlanError::SourceUnavailable(error.to_string()))
+}
+
+fn is_clean_destination(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_bytes();
+    if bytes.windows(2).any(|window| window == b"//")
+        || bytes.windows(3).any(|window| window == b"/./")
+        || bytes.ends_with(b"/.")
+        || bytes.ends_with(b"/..")
+    {
+        return false;
+    }
+
+    let mut components = path.components();
+    if !matches!(components.next(), Some(Component::RootDir)) {
+        return false;
+    }
+
+    let mut has_name = false;
+    for component in components {
+        match component {
+            Component::Normal(_) => has_name = true,
+            Component::CurDir
+            | Component::ParentDir
+            | Component::RootDir
+            | Component::Prefix(_) => {
+                return false;
+            }
+        }
+    }
+    has_name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn stores_canonical_sources_in_stable_destination_order() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let mut plan = MountPlan::default();
+
+        plan.add(
+            second.path(),
+            Path::new("/toolchain"),
+            MountAccess::ReadOnly,
+        )
+        .unwrap();
+        plan.add(first.path(), Path::new("/workspace"), MountAccess::ReadOnly)
+            .unwrap();
+
+        assert_eq!(plan.mounts().len(), 2);
+        assert_eq!(plan.mounts()[0].destination(), Path::new("/toolchain"));
+        assert_eq!(plan.mounts()[1].destination(), Path::new("/workspace"));
+        assert_eq!(
+            plan.mounts()[1].source(),
+            fs::canonicalize(first.path()).unwrap()
+        );
+        assert_eq!(plan.mounts()[0].access(), MountAccess::ReadOnly);
+    }
+
+    #[test]
+    fn rejects_relative_source_and_destination_paths() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut plan = MountPlan::default();
+
+        assert_eq!(
+            plan.add(
+                Path::new("relative"),
+                Path::new("/workspace"),
+                MountAccess::ReadOnly,
+            ),
+            Err(MountPlanError::RelativeSource)
+        );
+        assert_eq!(
+            plan.add(
+                directory.path(),
+                Path::new("workspace"),
+                MountAccess::ReadOnly,
+            ),
+            Err(MountPlanError::RelativeDestination)
+        );
+    }
+
+    #[test]
+    fn rejects_root_as_a_mount_source() {
+        let mut plan = MountPlan::default();
+
+        assert_eq!(
+            plan.add(Path::new("/"), Path::new("/host"), MountAccess::ReadOnly),
+            Err(MountPlanError::InvalidSourcePath)
+        );
+    }
+
+    #[test]
+    fn rejects_symlink_and_non_directory_sources() {
+        let parent = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let link = parent.path().join("link");
+        symlink(directory.path(), &link).unwrap();
+        let file = parent.path().join("file");
+        fs::write(&file, "not a directory").unwrap();
+        let mut plan = MountPlan::default();
+
+        assert_eq!(
+            plan.add(&link, Path::new("/workspace"), MountAccess::ReadOnly),
+            Err(MountPlanError::SourceIsSymlink)
+        );
+        assert_eq!(
+            plan.add(&file, Path::new("/workspace"), MountAccess::ReadOnly),
+            Err(MountPlanError::SourceIsNotDirectory)
+        );
+    }
+
+    #[test]
+    fn rejects_symlinked_ancestor_components() {
+        let parent = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let child = directory.path().join("child");
+        fs::create_dir(&child).unwrap();
+        let link = parent.path().join("linked-parent");
+        symlink(directory.path(), &link).unwrap();
+        let source = link.join("child");
+
+        let mut plan = MountPlan::default();
+        assert_eq!(
+            plan.add(&source, Path::new("/workspace"), MountAccess::ReadOnly),
+            Err(MountPlanError::SourceIsSymlink)
+        );
+    }
+
+    #[test]
+    fn rejects_destination_traversal_and_root_mounts() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut plan = MountPlan::default();
+
+        for destination in ["/", "/workspace/../host", "/workspace/./src"] {
+            assert_eq!(
+                plan.add(
+                    directory.path(),
+                    Path::new(destination),
+                    MountAccess::ReadOnly,
+                ),
+                Err(MountPlanError::InvalidDestination)
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_duplicate_and_nested_destinations() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let mut plan = MountPlan::default();
+        plan.add(first.path(), Path::new("/workspace"), MountAccess::ReadOnly)
+            .unwrap();
+
+        assert_eq!(
+            plan.add(
+                second.path(),
+                Path::new("/workspace"),
+                MountAccess::ReadWrite,
+            ),
+            Err(MountPlanError::DestinationConflict(PathBuf::from(
+                "/workspace"
+            )))
+        );
+        assert_eq!(
+            plan.add(
+                second.path(),
+                Path::new("/workspace/target"),
+                MountAccess::ReadWrite,
+            ),
+            Err(MountPlanError::DestinationConflict(PathBuf::from(
+                "/workspace"
+            )))
+        );
+        assert_eq!(
+            plan.add(second.path(), Path::new("/"), MountAccess::ReadWrite,),
+            Err(MountPlanError::InvalidDestination)
+        );
+    }
+
+    #[test]
+    fn rejects_overlapping_sources_even_when_destinations_are_separate() {
+        let workspace = tempfile::tempdir().unwrap();
+        let target = workspace.path().join("target");
+        fs::create_dir(&target).unwrap();
+        let mut plan = MountPlan::default();
+
+        plan.add(
+            workspace.path(),
+            Path::new("/workspace"),
+            MountAccess::ReadOnly,
+        )
+        .unwrap();
+
+        assert_eq!(
+            plan.add(&target, Path::new("/build-target"), MountAccess::ReadWrite),
+            Err(MountPlanError::SourceConflict(
+                fs::canonicalize(workspace.path()).unwrap()
+            ))
+        );
+    }
+
+    #[test]
+    fn maps_only_canonical_paths_inside_declared_mounts() {
+        let workspace = tempfile::tempdir().unwrap();
+        let source = workspace.path().join("src");
+        fs::create_dir(&source).unwrap();
+        let manifest = source.join("lib.rs");
+        fs::write(&manifest, "pub fn example() {}").unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_file = outside.path().join("secret.txt");
+        fs::write(&outside_file, "secret").unwrap();
+
+        let mut plan = MountPlan::default();
+        plan.add(
+            workspace.path(),
+            Path::new("/workspace"),
+            MountAccess::ReadOnly,
+        )
+        .unwrap();
+
+        assert_eq!(
+            plan.map_path(&manifest).unwrap(),
+            Path::new("/workspace/src/lib.rs")
+        );
+        assert_eq!(
+            plan.map_path(&outside_file),
+            Err(MountPlanError::PathOutsideMount(
+                fs::canonicalize(&outside_file).unwrap()
+            ))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_symlink_paths_that_resolve_outside_a_declared_mount() {
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.txt");
+        fs::write(&secret, "secret").unwrap();
+        let link = workspace.path().join("escape");
+        symlink(&secret, &link).unwrap();
+
+        let mut plan = MountPlan::default();
+        plan.add(
+            workspace.path(),
+            Path::new("/workspace"),
+            MountAccess::ReadOnly,
+        )
+        .unwrap();
+
+        assert_eq!(
+            plan.map_path(&link),
+            Err(MountPlanError::PathOutsideMount(
+                fs::canonicalize(&secret).unwrap()
+            ))
+        );
+    }
+
+    #[test]
+    fn permits_separate_read_only_inputs_and_writable_output() {
+        let workspace = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let mut plan = MountPlan::default();
+
+        plan.add(
+            workspace.path(),
+            Path::new("/workspace"),
+            MountAccess::ReadOnly,
+        )
+        .unwrap();
+        plan.add(
+            target.path(),
+            Path::new("/build-target"),
+            MountAccess::ReadWrite,
+        )
+        .unwrap();
+
+        assert_eq!(plan.mounts().len(), 2);
+        let workspace_mount = plan
+            .mounts()
+            .iter()
+            .find(|mount| mount.destination() == Path::new("/workspace"))
+            .unwrap();
+        let target_mount = plan
+            .mounts()
+            .iter()
+            .find(|mount| mount.destination() == Path::new("/build-target"))
+            .unwrap();
+        assert_eq!(workspace_mount.access(), MountAccess::ReadOnly);
+        assert_eq!(target_mount.access(), MountAccess::ReadWrite);
+        assert!(!plan.is_empty());
+    }
+}
