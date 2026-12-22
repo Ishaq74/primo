@@ -141,7 +141,7 @@ This is an architectural prerequisite, not a convenience API. Do not work around
 ### Unit tests
 
 - Deterministic command and mount-plan construction from a typed request.
-- Host-to-sandbox path rewriting, including nested Cargo projects.
+- Host-to-sandbox path rewriting, including nested Cargo projects; `MountPlan::map_path` canonicalizes each existing path and rejects anything outside declared mount sources.
 - Rejection of paths outside approved roots, symlinks, project-provided executables, unsafe helper paths, and unsupported helper versions.
 - Cgroup controller discovery, limit write/read-back, and cleanup error handling.
 - Capability-state transitions: unavailable → available → activated → verified only after the corresponding evidence exists.
