@@ -1518,8 +1518,8 @@ edition = "2021"
         .with_cancellation(token);
 
         assert_eq!(
-            broker.execute(&decision, request),
-            Err(ExecutionError::Cancelled)
+            broker.execute(&decision, request).unwrap_err(),
+            ExecutionError::Cancelled
         );
         assert!(!executed.load(Ordering::SeqCst));
         assert!(requests.lock().unwrap().is_empty());
