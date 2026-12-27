@@ -13,6 +13,7 @@ use std::{
     os::fd::{AsRawFd, FromRawFd},
     path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -776,6 +777,143 @@ pub(crate) fn spawn_blocked_bubblewrap(
     // Bubblewrap consumes one byte and closes the block fd before exec.
     drop(child.stdin.take());
     Ok(child)
+}
+
+/// Supervise a launched Bubblewrap process and its complete cgroup subtree.
+///
+/// Both output streams are drained concurrently and retain at most
+/// `max_output_bytes` each. The cgroup is killed and observed empty after the
+/// launcher exits too, because descendants may outlive Bubblewrap and inherit
+/// its output descriptors. A timeout or cancellation is returned only after
+/// cgroup teardown has been confirmed. If teardown cannot be confirmed, the
+/// function returns an I/O error instead of reporting a clean timeout/cancel.
+pub(crate) fn supervise_blocked_bubblewrap(
+    child: &mut Child,
+    cgroup_directory: &File,
+    timeout: Duration,
+    max_output_bytes: usize,
+    cancellation: &crate::execution::CancellationToken,
+) -> Result<crate::execution::ExecutionOutput, crate::execution::ExecutionError> {
+    use crate::execution::{ExecutionError, ExecutionOutput, ProcessStatus};
+
+    if timeout.is_zero() || max_output_bytes == 0 {
+        return Err(ExecutionError::InvalidDecision);
+    }
+
+    let stdout = child.stdout.take().ok_or_else(|| ExecutionError::Io {
+        stage: "starting Bubblewrap stdout reader",
+        message: "stdout pipe was not created".to_owned(),
+    })?;
+    let stderr = match child.stderr.take() {
+        Some(stderr) => stderr,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ExecutionError::Io {
+                stage: "starting Bubblewrap stderr reader",
+                message: "stderr pipe was not created".to_owned(),
+            });
+        }
+    };
+
+    let stdout_reader = thread::spawn(move || {
+        crate::execution::read_bounded(stdout, max_output_bytes)
+    });
+    let stderr_reader = thread::spawn(move || {
+        crate::execution::read_bounded(stderr, max_output_bytes)
+    });
+
+    let started = Instant::now();
+    let status = loop {
+        if cancellation.is_cancelled() {
+            terminate_blocked_cgroup(child, cgroup_directory)?;
+            let _ = join_bubblewrap_readers(stdout_reader, stderr_reader)?;
+            return Err(ExecutionError::Cancelled);
+        }
+
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(error) => {
+                terminate_blocked_cgroup(child, cgroup_directory)?;
+                let _ = join_bubblewrap_readers(stdout_reader, stderr_reader)?;
+                return Err(ExecutionError::Io {
+                    stage: "waiting for Bubblewrap",
+                    message: error.to_string(),
+                });
+            }
+        }
+
+        if started.elapsed() >= timeout {
+            terminate_blocked_cgroup(child, cgroup_directory)?;
+            let _ = join_bubblewrap_readers(stdout_reader, stderr_reader)?;
+            return Err(ExecutionError::TimedOut {
+                seconds: timeout.as_secs(),
+            });
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+
+    // Bubblewrap may have exited while descendants remain in the cgroup.
+    // Always kill and verify the whole subtree before returning output.
+    terminate_blocked_cgroup(child, cgroup_directory)?;
+    let (stdout, stdout_truncated, stderr, stderr_truncated) =
+        join_bubblewrap_readers(stdout_reader, stderr_reader)?;
+
+    Ok(ExecutionOutput {
+        status: ProcessStatus::from_exit_status(status),
+        stdout,
+        stderr,
+        stdout_truncated,
+        stderr_truncated,
+    })
+}
+
+fn terminate_blocked_cgroup(
+    child: &mut Child,
+    cgroup_directory: &File,
+) -> Result<(), crate::execution::ExecutionError> {
+    match kill_cgroup_processes_and_wait(cgroup_directory, Duration::from_secs(5)) {
+        Ok(()) => {
+            // Reap the direct child as well; cgroup.events populated=0 means
+            // it has exited, but wait() is still required to collect its status.
+            let _ = child.wait();
+            Ok(())
+        }
+        Err(error) => {
+            // This only terminates the direct Bubblewrap process. It is not a
+            // substitute for cgroup teardown, so the failure remains visible.
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(crate::execution::ExecutionError::Io {
+                stage: "verifying Bubblewrap cgroup teardown",
+                message: error.to_string(),
+            })
+        }
+    }
+}
+
+fn join_bubblewrap_readers(
+    stdout_reader: thread::JoinHandle<io::Result<(Vec<u8>, bool)>>,
+    stderr_reader: thread::JoinHandle<io::Result<(Vec<u8>, bool)>>,
+) -> Result<(Vec<u8>, bool, Vec<u8>, bool), crate::execution::ExecutionError> {
+    use crate::execution::ExecutionError;
+
+    let (stdout, stdout_truncated) = stdout_reader
+        .join()
+        .map_err(|_| ExecutionError::ReaderPanicked { stream: "Bubblewrap stdout" })?
+        .map_err(|error| ExecutionError::Io {
+            stage: "reading Bubblewrap stdout",
+            message: error.to_string(),
+        })?;
+    let (stderr, stderr_truncated) = stderr_reader
+        .join()
+        .map_err(|_| ExecutionError::ReaderPanicked { stream: "Bubblewrap stderr" })?
+        .map_err(|error| ExecutionError::Io {
+            stage: "reading Bubblewrap stderr",
+            message: error.to_string(),
+        })?;
+    Ok((stdout, stdout_truncated, stderr, stderr_truncated))
 }
 
 #[derive(Debug)]
