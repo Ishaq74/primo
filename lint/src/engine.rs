@@ -953,8 +953,16 @@ fn create_temporary_file(
             Ok::<_, std::io::Error>(())
         })();
         if let Err(error) = result {
-            let _ = fs::remove_file(&candidate);
-            return Err(error);
+            return match fs::remove_file(&candidate) {
+                Ok(()) => Err(error),
+                Err(cleanup_error) => Err(std::io::Error::new(
+                    error.kind(),
+                    format!(
+                        "{error}; incomplete temporary file {} could not be removed: {cleanup_error}",
+                        candidate.display()
+                    ),
+                )),
+            };
         }
         return Ok(candidate);
     }
@@ -1397,7 +1405,6 @@ mod fix_transaction_tests {
         fs::create_dir(&backup_directory).unwrap();
         let backup_path = backup_directory.join("README.md");
         let temporary_path = directory.path().join(".temporary");
-
         fs::write(&path, "user edit").unwrap();
         fs::write(&backup_path, "original").unwrap();
 
