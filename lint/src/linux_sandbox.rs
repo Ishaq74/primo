@@ -2454,7 +2454,6 @@ mod tests {
         ));
 
         // SAFETY: handle still owns the descriptor; restore the original flags.
-        // SAFETY: handle still owns the descriptor; restore the original flags.
         let restore_result = unsafe { libc::fcntl(descriptor, libc::F_SETFD, flags) };
         assert_eq!(restore_result, 0);
     }
