@@ -791,10 +791,12 @@ pub(crate) fn probe_cgroup_controller_readiness(
 
 /// Enable the resource controllers for child cgroups after a fresh preflight.
 ///
-/// Each missing controller is written as one complete cgroup command. If the
-/// second write fails, the first controller may remain enabled; callers must
-/// not launch an untrusted process after any error. The kernel rechecks the
-/// no-internal-process rule for each write.
+/// Each missing controller is written as one complete cgroup command.
+/// Controllers enabled by this call are tracked separately from controllers
+/// that were already enabled. On a later write or verification failure, only
+/// this call's successful activations are disabled, in reverse order. A
+/// rollback failure is reported alongside the original failure. The kernel
+/// rechecks the no-internal-process rule for every write.
 pub(crate) fn enable_required_cgroup_controllers(
     parent: &File,
 ) -> Result<(), CgroupControllerActivationError> {
@@ -810,28 +812,69 @@ pub(crate) fn enable_required_cgroup_controllers(
         });
     }
 
+    let mut activated = Vec::new();
     for controller in REQUIRED_CONTROLLERS {
-        if !readiness.enabled_for_children.contains(controller) {
-            write_controller_activation(parent, controller)?;
+        if readiness.enabled_for_children.contains(controller) {
+            continue;
+        }
+        if let Err(cause) = write_controller_command(parent, controller, true) {
+            return Err(rollback_controller_activations(parent, &activated, cause));
+        }
+        activated.push(*controller);
+    }
+
+    let verification = match probe_cgroup_controller_readiness(parent) {
+        Ok(verified) if verified.required_controllers_already_enabled() => return Ok(()),
+        Ok(_) => CgroupControllerActivationError::Verification,
+        Err(source) => CgroupControllerActivationError::Readiness(source),
+    };
+    Err(rollback_controller_activations(parent, &activated, verification))
+}
+
+fn rollback_controller_activations(
+    parent: &File,
+    activated: &[&'static str],
+    cause: CgroupControllerActivationError,
+) -> CgroupControllerActivationError {
+    let mut failures = Vec::new();
+    for controller in activated.iter().rev() {
+        if let Err(error) = write_controller_command(parent, controller, false) {
+            failures.push(error);
         }
     }
 
-    let verified = probe_cgroup_controller_readiness(parent)
-        .map_err(CgroupControllerActivationError::Readiness)?;
-    if !verified.required_controllers_already_enabled() {
-        return Err(CgroupControllerActivationError::Verification);
+    match probe_cgroup_controller_readiness(parent) {
+        Ok(current) => {
+            for controller in activated {
+                if current.enabled_for_children.contains(*controller) {
+                    failures.push(CgroupControllerActivationError::RollbackVerification(
+                        (*controller).to_owned(),
+                    ));
+                }
+            }
+        }
+        Err(error) => failures.push(CgroupControllerActivationError::Readiness(error)),
     }
-    Ok(())
+
+    if failures.is_empty() {
+        cause
+    } else {
+        CgroupControllerActivationError::Rollback {
+            cause: Box::new(cause),
+            failures,
+        }
+    }
 }
 
-fn write_controller_activation(
+fn write_controller_command(
     parent: &File,
     controller: &'static str,
+    enable: bool,
 ) -> Result<(), CgroupControllerActivationError> {
     let path = PathBuf::from("cgroup.subtree_control");
     let control = std::ffi::CString::new("cgroup.subtree_control")
         .expect("static control name contains no NUL");
-    let command = format!("+{controller}\n");
+    let operation = if enable { "activating" } else { "rolling back" };\n    let command = format!("{}{controller}\\n", if enable { "+" } else { "-" });
     // SAFETY: parent is borrowed and the fixed control name is NUL-terminated.
     // O_NOFOLLOW prevents a symlink from redirecting the control-file open.
     let descriptor = unsafe {
@@ -860,7 +903,7 @@ fn write_controller_activation(
             if source.kind() == io::ErrorKind::Interrupted {
                 continue;
             }
-            return Err(CgroupControllerActivationError::Io { path, source });
+            return Err(CgroupControllerActivationError::Io { path, source, operation });
         }
         if written as usize != command.len() {
             return Err(CgroupControllerActivationError::Io {
@@ -869,6 +912,7 @@ fn write_controller_activation(
                     io::ErrorKind::WriteZero,
                     "cgroup.subtree_control accepted only a partial command",
                 ),
+                operation,
             });
         }
         return Ok(());
@@ -879,8 +923,13 @@ fn write_controller_activation(
 pub(crate) enum CgroupControllerActivationError {
     Readiness(CgroupControllerReadinessError),
     NotReady { cgroup_type: String, process_count: usize },
-    Io { path: PathBuf, source: io::Error },
+    Io { path: PathBuf, source: io::Error, operation: &'static str },
     Verification,
+    RollbackVerification(String),
+    Rollback {
+        cause: Box<CgroupControllerActivationError>,
+        failures: Vec<CgroupControllerActivationError>,
+    },
 }
 
 impl std::fmt::Display for CgroupControllerActivationError {
@@ -891,10 +940,19 @@ impl std::fmt::Display for CgroupControllerActivationError {
                 formatter,
                 "cannot enable domain controllers: cgroup type is {cgroup_type:?} with {process_count} process(es)",
             ),
-            Self::Io { path, source } => {
-                write!(formatter, "activating cgroup controller via {}: {source}", path.display())
+            Self::Io { path, source, operation } => {
+                write!(formatter, "{operation} cgroup controller via {}: {source}", path.display())
             }
             Self::Verification => formatter.write_str("required cgroup controllers were not enabled after activation"),
+            Self::RollbackVerification(controller) => write!(formatter, "controller {controller} remained enabled after rollback"),
+            Self::Rollback { cause, failures } => {
+                write!(formatter, "{cause}; rollback also had {} failure(s): ", failures.len())?;
+                for (index, failure) in failures.iter().enumerate() {
+                    if index > 0 { formatter.write_str("; ")?; }
+                    write!(formatter, "{failure}")?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -904,6 +962,7 @@ impl std::error::Error for CgroupControllerActivationError {
         match self {
             Self::Readiness(source) => Some(source),
             Self::Io { source, .. } => Some(source),
+            Self::Rollback { cause, .. } => Some(cause.as_ref()),
             _ => None,
         }
     }
