@@ -426,23 +426,36 @@ Tests requis avant intégration au lanceur :
 - un test négatif vérifie qu'une version sans `--bind-fd`, un FD invalide ou
   un échec de vérification du montage interdit tout lancement Cargo.
 
-Le lanceur `spawn_blocked_bubblewrap` accepte maintenant une liste explicite
-de `File` à hériter. Avant le spawn, il vérifie que chaque handle désigne un
-répertoire, que son FD n'est pas 0/1/2 et qu'il est encore `CLOEXEC`
-dans le parent. Dans le `pre_exec` du seul enfant,
-il retire `FD_CLOEXEC` uniquement pour cette liste. Le parent ne modifie donc
-jamais les flags de ses propres handles ; les autres descripteurs ne sont pas
-rendus héritables par ce helper. Une erreur de validation refuse le spawn.
+Le lanceur `spawn_blocked_bubblewrap` accepte une liste explicite de références
+vers les `File` à hériter. Avant le spawn, il vérifie que chaque handle désigne
+un répertoire, que son FD n'est pas 0/1/2 et qu'il est encore `CLOEXEC` dans le
+parent. Dans le `pre_exec` du seul enfant, il retire `FD_CLOEXEC` uniquement
+pour cette liste. Le parent ne modifie donc jamais les flags de ses propres
+handles ; les autres descripteurs ne sont pas rendus héritables par ce helper.
+Une erreur de validation refuse le spawn.
 
-Les tests unitaires ajoutés vérifient que le processus enfant peut consulter le
-répertoire via `/proc/self/fd/N` après exec, que le FD parent reste `CLOEXEC`,
-que les fichiers ordinaires sont refusés et qu'un handle déjà non-`CLOEXEC`
-est refusé. Ils testent le protocole d'héritage, pas encore un montage réel.
+`MountPlan` conserve désormais un handle ouvert dans chaque `BindMount`.
+`add` ouvre les sources absolues composant par composant sans suivre de lien
+symbolique et compare l'identité device/inode du handle avec celle observée
+pendant la validation. `add_pinned` permet de fournir le handle déjà conservé
+par `Workspace` ; il refuse si le chemin ne désigne plus le même objet.
+`bubblewrap_arguments` construit les options `--bind-fd` ou `--ro-bind-fd`
+et renvoie dans le même ordre la liste exacte des handles à transmettre au
+lanceur. Le plan possède les handles pendant toute sa durée de vie.
 
-Ce helper n'est pas encore alimenté par les handles de `Workspace` : le pont
-entre `Workspace::open_unix_directory_relative`, la construction des arguments
-`--bind-fd`/`--ro-bind-fd` et le lancement Bubblewrap reste à implémenter.
-Il manque également le test d'intégration avec le vrai Bubblewrap 0.12+ qui
-remplace le chemin source après ouverture et vérifie l'objet effectivement monté.
-Tant que ce pont et ce test ne sont pas réalisés, `MountPlan` reste un plan de
-validation de chemins, pas une frontière de montage sécurisée.
+Les tests unitaires couvrent le remplacement du chemin après pinning (le handle
+continue de lire le répertoire initial), l'association FD/destination/access
+dans les arguments, le refus d'un handle Workspace dont le chemin a été
+remplacé, l'héritage du FD dans l'enfant, la conservation de `CLOEXEC` dans
+le parent, et le refus des fichiers ordinaires ou des handles non-`CLOEXEC`.
+Ils testent les primitives et leur composition, pas encore un montage réel.
+
+Le pont entre `MountPlan::bubblewrap_arguments` et
+`spawn_blocked_bubblewrap` est maintenant disponible : l'appelant transmet
+les arguments et la liste de références retournés ensemble. Le backend complet
+n'utilise toutefois pas encore ce chemin depuis `ExecutionBroker`. Il manque
+la vérification effective de l'identité/version de Bubblewrap, le test
+d'intégration avec Bubblewrap 0.12+ et un cgroup v2 délégué, ainsi que la
+préparation complète des namespaces, du réseau et de l'environnement invité.
+Tant que ces étapes ne sont pas réalisées, aucune capacité sandbox n'est
+annoncée et `restricted`/`strict` restent indisponibles.
