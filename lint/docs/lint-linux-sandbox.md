@@ -548,7 +548,15 @@ contrôle, le watchdog écrit `1\n` dans `cgroup.kill`. Le mode interne
 filesystem, le nom `cgroup.kill`, le type de fichier, le mode d'ouverture
 write-only et le type `SOCK_STREAM` du canal. Le `Drop` du propriétaire ferme le
 canal puis attend la fin du helper afin de ne pas laisser de zombie ni
-interrompre sa demande de kill. Les tests unitaires couvrent le handshake, le
+interrompre sa demande de kill.
+
+Le nettoyage d'un échec de bootstrap applique également une borne au réapage :
+si `cgroup.kill` ne peut pas être confirmé, le lanceur tente de tuer le processus
+Bubblewrap direct puis utilise `try_wait` pendant au plus cinq secondes. Il ne
+fait plus de `wait` sans limite dans ce chemin dégradé. L'erreur finale conserve
+le motif initial d'échec du cgroup et ajoute, le cas échéant, l'échec du kill
+direct ou l'absence de confirmation de sortie. Cela ne transforme jamais le
+kill du processus direct en preuve que tout le sous-arbre a disparu. Les tests unitaires couvrent le handshake, le
 désarmement sans kill et le kill sur EOF. Le test avec un vrai cgroup délégué
 reste nécessaire.
 
