@@ -759,7 +759,7 @@ fn require_cgroup_kill_control(
 
 fn configure_inherited_directories(
     command: &mut Command,
-    directories: &[File],
+    directories: &[&File],
 ) -> Result<(), CgroupBlockedLaunchError> {
     let descriptors = validate_inherited_directories(directories)?;
     if descriptors.is_empty() {
@@ -846,7 +846,7 @@ fn validate_inherited_directories(
 pub(crate) fn spawn_blocked_bubblewrap(
     executable: &Path,
     arguments: &[std::ffi::OsString],
-    inherited_directories: &[File],
+    inherited_directories: &[&File],
     cgroup_directory: &File,
 ) -> Result<Child, CgroupBlockedLaunchError> {
     if !executable.is_absolute() {
@@ -2398,7 +2398,7 @@ mod tests {
             .arg(format!("test -d /proc/self/fd/{descriptor}"))
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        configure_inherited_directories(&mut command, std::slice::from_ref(&handle)).unwrap();
+        configure_inherited_directories(&mut command, &[&handle]).unwrap();
 
         let status = command.status().unwrap();
         assert!(status.success(), "selected directory FD was not inherited");
@@ -2418,7 +2418,7 @@ mod tests {
         let file = File::open(file_path).unwrap();
 
         assert!(matches!(
-            validate_inherited_directories(std::slice::from_ref(&file)),
+            validate_inherited_directories(&[&file]),
             Err(CgroupBlockedLaunchError::InheritedDescriptorNotDirectory(_))
         ));
     }
