@@ -1692,7 +1692,6 @@ pub(crate) enum CgroupBlockedLaunchError {
     BootstrapInfo(io::Error),
     BubblewrapInfoTooLarge,
     InvalidBubblewrapInfo,
-    UserNamespaceRelease(io::Error),
     NestedSourceMounts {
         source: PathBuf,
         mount_points: Vec<PathBuf>,
@@ -1759,7 +1758,6 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
             Self::BootstrapInfo(source) => write!(formatter, "reading Bubblewrap bootstrap info: {source}"),
             Self::BubblewrapInfoTooLarge => formatter.write_str("Bubblewrap bootstrap info exceeded its size limit"),
             Self::InvalidBubblewrapInfo => formatter.write_str("Bubblewrap bootstrap info did not contain a valid child PID"),
-            Self::UserNamespaceRelease(source) => write!(formatter, "releasing Bubblewrap user namespace barrier: {source}"),
             Self::NestedSourceMounts { source, mount_points } => write!(
                 formatter,
                 "source {} contains nested mount points: {}",
@@ -1824,7 +1822,6 @@ impl std::error::Error for CgroupBlockedLaunchError {
             Self::MountTargetUnavailable { source, .. } => Some(source),
             Self::BootstrapPipe(source)
             | Self::BootstrapInfo(source)
-            | Self::UserNamespaceRelease(source)
             | Self::Spawn(source)
             | Self::Release(source) => Some(source),
             Self::Placement(source) | Self::SandboxProcessPlacement(source) => Some(source),
