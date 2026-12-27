@@ -586,10 +586,10 @@ fn write_fix_recovery_manifest(
         .create_new(true)
         .mode(0o600)
         .open(manifest_path)?;
-    writeln!(manifest, "PRIMO_FIX_RECOVERY\\t1")?;
+    writeln!(manifest, "PRIMO_FIX_RECOVERY\t1")?;
     writeln!(
         manifest,
-        "workspace\\t{}",
+        "workspace\t{}",
         encode_recovery_path(workspace.root_path())
     )?;
 
@@ -610,15 +610,15 @@ fn write_fix_recovery_manifest(
         let size = fs::metadata(backup_path)?.len();
         writeln!(
             manifest,
-            "file\\t{}\\t{}\\t{size}",
+            "file\t{}\t{}\t{size}",
             encode_recovery_path(&relative),
             encode_recovery_path(backup_relative)
         )?;
     }
 
+    // Sync the manifest contents before the first workspace write. Directory
+    // entry durability is not claimed across power loss on every filesystem.
     manifest.sync_all()?;
-    fs::File::open(backup_root)?.sync_all()?;
-    fs::File::open(backup_directory)?.sync_all()?;
     Ok(())
 }
 
