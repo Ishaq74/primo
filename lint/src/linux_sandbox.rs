@@ -1123,7 +1123,7 @@ fn cleanup_bootstrap_failure(
     }
 }
 
-/// Spawn Bubblewrap behind its two barriers and place both its monitor and
+/// Spawn Bubblewrap behind its post-setup block-fd barrier and place both its monitor and
 /// sandbox child in the target cgroup before allowing setup or payload execution.
 ///
 /// The executable must be a trusted Bubblewrap binary. The mount plan owns
@@ -1132,8 +1132,8 @@ fn cleanup_bootstrap_failure(
 /// the isolated --proc /proc mount; it requires --unshare-user, --unshare-pid,
 /// and an explicit -- command separator, and reserves /proc against
 /// caller-provided mounts.
-/// Only the plan's source handles and the two bootstrap descriptors are made
-/// inheritable in the Bubblewrap process. The monitor also receives a
+/// Only the plan's source handles and the info-fd descriptor are made
+/// inheritable in the Bubblewrap process; block-fd uses the standard input pipe. The monitor also receives a
 /// parent-death signal; --die-with-parent ties the sandbox child to the monitor.
 ///
 /// The parent verifies that both processes inherited cgroup membership. It
