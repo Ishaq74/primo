@@ -115,23 +115,43 @@ impl LintEngine {
                 "--fix and --diff cannot be used together".to_owned(),
             ));
         }
-        if !request.target.exists() {
-            return Err(LintError::InvalidTarget(request.target));
-        }
-
-        let scan_root = if request.target.is_dir() {
-            request.target.clone()
-        } else {
-            request
-                .target
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .to_path_buf()
+        // First try to pin the requested target itself as the workspace root.
+        // A regular file is not a valid root, so in that case pin its parent and
+        // verify the file entry relative to that retained directory handle.
+        let (workspace, scan_root) = match Workspace::open(&request.target) {
+            Ok(workspace) => (workspace, request.target.clone()),
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+                let scan_root = request
+                    .target
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."))
+                    .to_path_buf();
+                let workspace = Workspace::open(&scan_root).map_err(|error| LintError::ReadFile {
+                    path: scan_root.clone(),
+                    message: format!("could not open analysis workspace: {error}"),
+                })?;
+                let exists = workspace.exists(&request.target).map_err(|error| {
+                    LintError::ReadFile {
+                        path: request.target.clone(),
+                        message: format!("could not inspect target through workspace: {error}"),
+                    }
+                })?;
+                if !exists {
+                    return Err(LintError::InvalidTarget(request.target));
+                }
+                (workspace, scan_root)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(LintError::InvalidTarget(request.target));
+            }
+            Err(error) => {
+                return Err(LintError::ReadFile {
+                    path: request.target.clone(),
+                    message: format!("could not open analysis workspace: {error}"),
+                });
+            }
         };
-        let workspace = Workspace::open(&scan_root).map_err(|error| LintError::ReadFile {
-            path: scan_root.clone(),
-            message: format!("could not open analysis workspace: {error}"),
-        })?;
         let config = load_config(&request, &workspace)?;
         let policy_timeout_ceiling = request.security_policy.resource_limits().wall_time_seconds;
         let cargo_timeout_seconds = request
@@ -297,7 +317,7 @@ impl LintEngine {
             // the Markdown parser). Re-analyze after every pass and stop when
             // no more safe edits are available.
             for _ in 0..MAX_FIX_PASSES {
-                let applied = apply_safe_fixes(&report.diagnostics)?;
+                let applied = apply_safe_fixes(&report.diagnostics, &workspace)?;
                 if applied == 0 {
                     report.fixes_applied = total_applied;
                     return Ok(report);
@@ -323,10 +343,20 @@ fn load_config(request: &LintRequest, workspace: &Workspace) -> Result<FileConfi
         })?;
         Some((path, content))
     } else {
-        let root = if request.target.is_dir() {
+        let target_is_directory = workspace.is_dir(&request.target).map_err(|error| {
+            LintError::ReadFile {
+                path: request.target.clone(),
+                message: format!("could not inspect target through workspace: {error}"),
+            }
+        })?;
+        let root = if target_is_directory {
             request.target.as_path()
         } else {
-            request.target.parent().unwrap_or_else(|| Path::new("."))
+            request
+                .target
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."))
         };
         let mut selected = None;
         for path in root
@@ -462,7 +492,10 @@ fn is_markdown(path: &Path) -> bool {
         })
 }
 
-fn apply_safe_fixes(diagnostics: &[Diagnostic]) -> Result<usize, LintError> {
+fn apply_safe_fixes(
+    diagnostics: &[Diagnostic],
+    workspace: &Workspace,
+) -> Result<usize, LintError> {
     let mut edits_by_path: BTreeMap<PathBuf, (String, Vec<TextEdit>)> = BTreeMap::new();
     for diagnostic in diagnostics {
         if let Some(fix) = &diagnostic.fix {
@@ -483,8 +516,8 @@ fn apply_safe_fixes(diagnostics: &[Diagnostic]) -> Result<usize, LintError> {
 
     let mut staged = Vec::new();
     for (path, (expected_fingerprint, mut edits)) in edits_by_path {
-        let original = fs::read_to_string(&path).map_err(|error| {
-            LintError::FixApplication(format!("cannot read {}: {error}", path.display()))
+        let original = workspace.read_to_string(&path).map_err(|error| {
+            LintError::FixApplication(format!("cannot securely read {}: {error}", path.display()))
         })?;
         if source_fingerprint(&original) != expected_fingerprint {
             return Err(LintError::FixApplication(format!(
