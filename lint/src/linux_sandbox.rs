@@ -284,7 +284,7 @@ pub(crate) fn create_cgroup_child(
 ) -> Result<File, CgroupChildCreateError> {
     // SAFETY: parent is a borrowed directory descriptor and the name is a
     // validated, NUL-terminated single component.
-    let created = unsafe { libc::mkdirat(parent.as_raw_fd(), name.0.as_ptr(), 0o755) };
+    let created = unsafe { libc::mkdirat(parent.as_raw_fd(), name.0.as_ptr(), 0o700) };
     if created != 0 {
         return Err(CgroupChildCreateError::Io(io::Error::last_os_error()));
     }
