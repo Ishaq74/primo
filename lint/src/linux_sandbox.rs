@@ -445,7 +445,7 @@ fn write_controller_activation(
     let path = PathBuf::from("cgroup.subtree_control");
     let control = std::ffi::CString::new("cgroup.subtree_control")
         .expect("static control name contains no NUL");
-    let command = format!("+{controller}\\n");
+    let command = format!("+{controller}\n");
     // SAFETY: parent is borrowed and the fixed control name is NUL-terminated.
     // O_NOFOLLOW prevents a symlink from redirecting the control-file open.
     let descriptor = unsafe {
@@ -1293,20 +1293,20 @@ mod tests {
     #[test]
     fn controller_readiness_requires_empty_domain_and_available_controllers() {
         let ready = parse_cgroup_controller_readiness(
-            "domain\\n", "", "memory pids cpu\\n", "cpu\\n"
+            "domain\n", "", "memory pids cpu\n", "cpu\n"
         ).unwrap();
         assert_eq!(ready.process_count(), 0);
         assert!(ready.may_enable_required_controllers());
         assert!(!ready.required_controllers_already_enabled());
 
         let populated = parse_cgroup_controller_readiness(
-            "domain\\n", "123\\n", "memory pids\\n", ""
+            "domain\n", "123\n", "memory pids\n", ""
         ).unwrap();
         assert_eq!(populated.process_count(), 1);
         assert!(!populated.may_enable_required_controllers());
 
         let missing = parse_cgroup_controller_readiness(
-            "domain\\n", "", "memory\\n", ""
+            "domain\n", "", "memory\n", ""
         ).unwrap();
         assert!(!missing.may_enable_required_controllers());
     }
@@ -1314,16 +1314,16 @@ mod tests {
     #[test]
     fn controller_readiness_rejects_threaded_and_malformed_states() {
         let threaded = parse_cgroup_controller_readiness(
-            "threaded\\n", "", "memory pids\\n", ""
+            "threaded\n", "", "memory pids\n", ""
         ).unwrap();
         assert!(!threaded.may_enable_required_controllers());
 
         assert!(matches!(
-            parse_cgroup_controller_readiness("unknown\\n", "", "memory pids", ""),
+            parse_cgroup_controller_readiness("unknown\n", "", "memory pids", ""),
             Err(CgroupControllerReadinessError::InvalidCgroupType(_))
         ));
         assert!(matches!(
-            parse_cgroup_controller_readiness("domain\\n", "not-a-pid\\n", "memory pids", ""),
+            parse_cgroup_controller_readiness("domain\n", "not-a-pid\n", "memory pids", ""),
             Err(CgroupControllerReadinessError::InvalidProcessId(_))
         ));
     }
@@ -1331,9 +1331,9 @@ mod tests {
     #[test]
     fn controller_activation_refuses_non_cgroup_filesystem_without_writing() {
         let directory = tempdir().unwrap();
-        fs::write(directory.path().join("cgroup.type"), "domain\\n").unwrap();
+        fs::write(directory.path().join("cgroup.type"), "domain\n").unwrap();
         fs::write(directory.path().join("cgroup.procs"), "").unwrap();
-        fs::write(directory.path().join("cgroup.controllers"), "memory pids\\n").unwrap();
+        fs::write(directory.path().join("cgroup.controllers"), "memory pids\n").unwrap();
         fs::write(directory.path().join("cgroup.subtree_control"), "").unwrap();
 
         let result = enable_required_cgroup_controllers(&File::open(directory.path()).unwrap());
