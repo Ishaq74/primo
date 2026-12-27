@@ -2559,6 +2559,31 @@ fn open_trusted_bubblewrap(executable: &Path) -> Result<File, CgroupBlockedLaunc
     {
         return Err(CgroupBlockedLaunchError::ExecutableNotTrusted(canonical));
     }
+
+    let capability_name = std::ffi::CString::new("security.capability")
+        .expect("static xattr name contains no NUL");
+    // SAFETY: descriptor is a live file descriptor and capability_name is NUL-terminated.
+    let capability_size = unsafe {
+        libc::fgetxattr(
+            descriptor,
+            capability_name.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if capability_size >= 0 {
+        return Err(CgroupBlockedLaunchError::ExecutableNotTrusted(canonical));
+    }
+    let capability_error = io::Error::last_os_error();
+    if !matches!(
+        capability_error.raw_os_error(),
+        Some(libc::ENODATA) | Some(libc::ENOTSUP)
+    ) {
+        return Err(CgroupBlockedLaunchError::ExecutableOpen {
+            path: canonical,
+            source: capability_error,
+        });
+    }
     Ok(file)
 }
 
