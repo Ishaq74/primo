@@ -103,6 +103,12 @@ also rejects non-absolute or parent-traversing mount/cgroup paths before
 joining them, so malformed procfs path data cannot redirect controller reads
 outside the discovered cgroup mount.
 
+The two procfs inputs are also read with a 4 MiB + 1 byte detection
+bound. Oversized `mountinfo` or `cgroup` data is rejected explicitly instead of
+being accumulated without limit. This bound is defensive: normal kernel
+metadata is expected to be far smaller, but the probe must not turn an
+unexpectedly large procfs response into unbounded allocation.
+
 The first limit plan is intentionally narrower than a complete resource
 manager. It derives only `memory.max` from `max_memory_bytes` and `pids.max`
 from `max_processes`, then compares the kernel read-back values exactly.
