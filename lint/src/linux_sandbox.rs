@@ -510,7 +510,7 @@ fn write_cgroup_control(
 ) -> Result<(), CgroupLimitApplyError> {
     let path = PathBuf::from(name);
     let name = std::ffi::CString::new(name).expect("static control names contain no NUL");
-    let command = format!("{value}\\n");
+    let command = format!("{value}\n");
     // SAFETY: the directory descriptor is borrowed and the fixed control name
     // is NUL-terminated. O_NOFOLLOW prevents a symlink redirection.
     let descriptor = unsafe {
