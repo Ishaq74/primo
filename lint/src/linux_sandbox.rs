@@ -288,6 +288,20 @@ pub(crate) fn create_cgroup_child(
     parent: &File,
     name: &CgroupChildName,
 ) -> Result<File, CgroupChildCreateError> {
+    // Validate the parent filesystem before creating anything. This keeps a
+    // failed preflight from leaving an ordinary directory behind.
+    let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: fstatfs initializes the structure on success.
+    if unsafe { libc::fstatfs(parent.as_raw_fd(), filesystem.as_mut_ptr()) } != 0 {
+        return Err(CgroupChildCreateError::Io(io::Error::last_os_error()));
+    }
+    // SAFETY: fstatfs succeeded and initialized the structure.
+    let filesystem = unsafe { filesystem.assume_init() };
+    const CGROUP2_SUPER_MAGIC: libc::c_long = 0x6367_7270;
+    if filesystem.f_type as libc::c_long != CGROUP2_SUPER_MAGIC {
+        return Err(CgroupChildCreateError::NotCgroup2);
+    }
+
     // SAFETY: parent is a borrowed directory descriptor and the name is a
     // validated, NUL-terminated single component.
     let created = unsafe { libc::mkdirat(parent.as_raw_fd(), name.0.as_ptr(), 0o700) };
@@ -295,8 +309,6 @@ pub(crate) fn create_cgroup_child(
         return Err(CgroupChildCreateError::Io(io::Error::last_os_error()));
     }
 
-    // Every failure after mkdirat must attempt to remove the directory created
-    // by this call. Otherwise a failed preflight leaks a cgroup child.
     // SAFETY: the same retained parent descriptor and validated component are
     // used for a no-follow directory open. Ownership transfers on success.
     let descriptor = unsafe {
@@ -311,63 +323,42 @@ pub(crate) fn create_cgroup_child(
         )
     };
     if descriptor < 0 {
-        return Err(cleanup_created_cgroup_child(
-            parent,
-            name,
-            io::Error::last_os_error(),
-        ));
+        let source = io::Error::last_os_error();
+        return Err(CgroupChildCreateError::Io(io::Error::new(
+            source.kind(),
+            format!(
+                "{source}; newly created child {} may remain and requires cleanup",
+                name.0.to_string_lossy()
+            ),
+        )));
     }
 
     // SAFETY: openat returned a new descriptor, transferred exactly once.
     let child = unsafe { File::from_raw_fd(descriptor) };
-    let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    let mut child_filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: fstatfs initializes the structure on success.
-    if unsafe { libc::fstatfs(child.as_raw_fd(), filesystem.as_mut_ptr()) } != 0 {
+    if unsafe { libc::fstatfs(child.as_raw_fd(), child_filesystem.as_mut_ptr()) } != 0 {
         let source = io::Error::last_os_error();
-        drop(child);
-        return Err(cleanup_created_cgroup_child(parent, name, source));
+        return Err(CgroupChildCreateError::Io(io::Error::new(
+            source.kind(),
+            format!(
+                "{source}; newly created child {} may remain and requires cleanup",
+                name.0.to_string_lossy()
+            ),
+        )));
     }
     // SAFETY: fstatfs succeeded and initialized the structure.
-    let filesystem = unsafe { filesystem.assume_init() };
-    const CGROUP2_SUPER_MAGIC: libc::c_long = 0x6367_7270;
-    if filesystem.f_type as libc::c_long != CGROUP2_SUPER_MAGIC {
-        drop(child);
-        return match remove_created_cgroup_child(parent, name) {
-            Ok(()) => Err(CgroupChildCreateError::NotCgroup2),
-            Err(cleanup_error) => Err(CgroupChildCreateError::Io(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("created child is not on cgroup v2; cleanup also failed: {cleanup_error}"),
-            ))),
-        };
+    let child_filesystem = unsafe { child_filesystem.assume_init() };
+    if child_filesystem.f_type as libc::c_long != CGROUP2_SUPER_MAGIC {
+        return Err(CgroupChildCreateError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "created child {} is not on cgroup v2 and may require cleanup",
+                name.0.to_string_lossy()
+            ),
+        )));
     }
     Ok(child)
-}
-
-fn cleanup_created_cgroup_child(
-    parent: &File,
-    name: &CgroupChildName,
-    primary_error: io::Error,
-) -> CgroupChildCreateError {
-    match remove_created_cgroup_child(parent, name) {
-        Ok(()) => CgroupChildCreateError::Io(primary_error),
-        Err(cleanup_error) => CgroupChildCreateError::Io(io::Error::new(
-            primary_error.kind(),
-            format!("{primary_error}; failed to remove the newly created child: {cleanup_error}"),
-        )),
-    }
-}
-
-fn remove_created_cgroup_child(parent: &File, name: &CgroupChildName) -> io::Result<()> {
-    // SAFETY: parent is a live directory descriptor and name is one validated
-    // NUL-terminated component. AT_REMOVEDIR removes only the named directory.
-    let result = unsafe {
-        libc::unlinkat(parent.as_raw_fd(), name.0.as_ptr(), libc::AT_REMOVEDIR)
-    };
-    if result < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
 }
 
 
@@ -397,8 +388,7 @@ impl std::error::Error for CgroupChildCreateError {
 
 /// Read-only state needed before domain controllers may be enabled for children.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CgroupControllerReadiness {
-    cgroup_type: String,
+pub(crate) struct CgroupControllerReadiness {    cgroup_type: String,
     process_count: usize,
     available_controllers: BTreeSet<String>,
     enabled_for_children: BTreeSet<String>,
@@ -797,8 +787,7 @@ pub(crate) fn spawn_blocked_bubblewrap(
         .stderr(Stdio::piped());
 
     let mut child = command.spawn().map_err(CgroupBlockedLaunchError::Spawn)?;
-    let placement = move_process_to_cgroup(cgroup_directory, child.id());
-    if let Err(error) = placement {
+    let placement = move_process_to_cgroup(cgroup_directory, child.id());    if let Err(error) = placement {
         let _ = child.kill();
         let _ = child.wait();
         return Err(CgroupBlockedLaunchError::Placement(error));
@@ -1197,8 +1186,7 @@ pub(crate) fn move_process_to_cgroup(
     let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: fstatfs initializes the structure on success.
     if unsafe { libc::fstatfs(cgroup_directory.as_raw_fd(), filesystem.as_mut_ptr()) } != 0 {
-        return Err(CgroupProcessPlacementError::Io {
-            path: PathBuf::from("."),
+        return Err(CgroupProcessPlacementError::Io {            path: PathBuf::from("."),
             source: io::Error::last_os_error(),
         });
     }
@@ -1597,8 +1585,7 @@ fn write_cgroup_control(
                 source: io::Error::new(
                     io::ErrorKind::WriteZero,
                     "cgroup control accepted only a partial command",
-                ),
-            });
+                ),            });
         }
         return Ok(());
     }
@@ -1997,8 +1984,7 @@ mod tests {
             plan.apply_and_verify(&File::open(directory.path()).unwrap()),
             Err(CgroupLimitApplyError::NotCgroup2)
         ));
-        assert_eq!(fs::read(directory.path().join("memory.max")).unwrap(), b"keep");
-        assert_eq!(fs::read(directory.path().join("pids.max")).unwrap(), b"safe");
+        assert_eq!(fs::read(directory.path().join("memory.max")).unwrap(), b"keep");        assert_eq!(fs::read(directory.path().join("pids.max")).unwrap(), b"safe");
     }
 
     #[test]
