@@ -1024,61 +1024,102 @@ fn validate_inherited_directories(
     Ok(descriptors)
 }
 
-fn terminate_bootstrap_processes(
-    child: &mut Child,
-    sandbox_pid: u32,
-    cgroup_directory: &File,
-) -> Result<(), CgroupKillError> {
-    // The sandbox process may not have reached cgroup.procs yet. Signal it
-    // directly as well as killing the target cgroup.
-    // SAFETY: sandbox_pid came from Bubblewrap's info-fd JSON.
-    let _ = unsafe { libc::kill(sandbox_pid as libc::pid_t, libc::SIGKILL) };
-    let _ = child.kill();
-    let cgroup_result =
-        kill_cgroup_processes_and_wait(cgroup_directory, Duration::from_secs(5));
-    child.wait().map_err(|source| CgroupKillError::Io {
-        path: PathBuf::from("waitpid"),
-        source,
-    })?;
-    let sandbox_result = wait_for_process_exit(sandbox_pid, Duration::from_secs(5));
-    cgroup_result?;
-    sandbox_result
-}
+fn write_current_pid_to_cgroup_procs(descriptor: RawFd) -> io::Result<()> {
+    // SAFETY: getpid has no preconditions and is async-signal-safe.
+    let process_id = unsafe { libc::getpid() };
+    if process_id <= 0 {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    }
 
-fn wait_for_process_exit(process_id: u32, timeout: Duration) -> Result<(), CgroupKillError> {
-    let path = PathBuf::from(format!("/proc/{process_id}"));
-    let started = Instant::now();
+    let mut buffer = [0_u8; 16];
+    let mut cursor = buffer.len();
+    cursor -= 1;
+    buffer[cursor] = b'\\n';
+    let mut value = process_id as u32;
     loop {
-        match fs::metadata(&path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(source) => return Err(CgroupKillError::Io {
-                path: path.clone(),
-                source,
-            }),
-            Ok(_) if started.elapsed() >= timeout => return Err(CgroupKillError::TimedOut),
-            Ok(_) => thread::sleep(Duration::from_millis(10)),
+        cursor -= 1;
+        buffer[cursor] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
         }
     }
+
+    let bytes = &buffer[cursor..];
+    loop {
+        // SAFETY: bytes points to a live stack buffer for the duration of write.
+        let written = unsafe {
+            libc::write(descriptor, bytes.as_ptr().cast(), bytes.len())
+        };
+        if written == bytes.len() as isize {
+            return Ok(());
+        }
+        if written < 0 {
+            let source = io::Error::last_os_error();
+            if source.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(source);
+        }
+        return Err(io::Error::from_raw_os_error(libc::EIO));
+    }
+}
+
+fn configure_child_cgroup_placement(
+    command: &mut Command,
+    cgroup_directory: &File,
+) -> Result<File, CgroupProcessPlacementError> {
+    let control = std::ffi::CString::new("cgroup.procs")
+        .expect("static control name contains no NUL");
+    // SAFETY: cgroup_directory is a live directory handle and control is NUL-terminated.
+    let descriptor = unsafe {
+        libc::openat(
+            cgroup_directory.as_raw_fd(),
+            control.as_ptr(),
+            libc::O_WRONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+        )
+    };
+    if descriptor < 0 {
+        return Err(CgroupProcessPlacementError::Io {
+            path: PathBuf::from("cgroup.procs"),
+            source: io::Error::last_os_error(),
+        });
+    }
+    // SAFETY: openat returned a new descriptor, transferred exactly once.
+    let writer = unsafe { File::from_raw_fd(descriptor) };
+    let writer_descriptor = writer.as_raw_fd();
+
+    use std::os::unix::process::CommandExt;
+
+    // The writer stays CLOEXEC: it is available in pre_exec, then closed by
+    // exec before Bubblewrap starts. Descendants inherit cgroup membership.
+    // SAFETY: the closure only calls getpid/write and uses a live descriptor
+    // retained by writer until Command::spawn returns.
+    unsafe {
+        command.pre_exec(move || write_current_pid_to_cgroup_procs(writer_descriptor));
+    }
+    Ok(writer)
 }
 
 fn cleanup_bootstrap_failure(
     child: &mut Child,
-    sandbox_pid: Option<u32>,
     cgroup_directory: &File,
     primary: CgroupBlockedLaunchError,
 ) -> CgroupBlockedLaunchError {
-    let cleanup = if let Some(sandbox_pid) = sandbox_pid {
-        terminate_bootstrap_processes(child, sandbox_pid, cgroup_directory)
-    } else {
+    let cleanup =
+        kill_cgroup_processes_and_wait(cgroup_directory, Duration::from_secs(5));
+    if cleanup.is_err() {
         let _ = child.kill();
-        child.wait().map(|_| ()).map_err(|source| CgroupKillError::Io {
-            path: PathBuf::from("waitpid"),
-            source,
-        })
-    };
-    match cleanup {
-        Ok(()) => primary,
-        Err(error) => CgroupBlockedLaunchError::TeardownUnavailable(error),
+    }
+    let wait = child.wait().map_err(|source| CgroupKillError::Io {
+        path: PathBuf::from("waitpid"),
+        source,
+    });
+    match (cleanup, wait) {
+        (Ok(()), Ok(_)) => primary,
+        (Err(error), _) | (Ok(()), Err(error)) => {
+            CgroupBlockedLaunchError::TeardownUnavailable(error)
+        }
     }
 }
 
