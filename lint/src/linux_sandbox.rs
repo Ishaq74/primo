@@ -813,6 +813,7 @@ pub(crate) fn supervise_blocked_bubblewrap(
     let stdout = match child.stdout.take() {
         Some(stdout) => stdout,
         None => {
+            drop(child.stderr.take());
             terminate_blocked_cgroup(child, cgroup_directory)?;
             return Err(ExecutionError::Io {
                 stage: "starting Bubblewrap stdout reader",
@@ -835,6 +836,8 @@ pub(crate) fn supervise_blocked_bubblewrap(
     if let Err(error) = set_pipe_nonblocking(stdout.as_raw_fd())
         .and_then(|()| set_pipe_nonblocking(stderr.as_raw_fd()))
     {
+        drop(stdout);
+        drop(stderr);
         terminate_blocked_cgroup(child, cgroup_directory)?;
         return Err(ExecutionError::Io {
             stage: "configuring Bubblewrap output pipes",
@@ -853,6 +856,7 @@ pub(crate) fn supervise_blocked_bubblewrap(
     {
         Ok(reader) => reader,
         Err(error) => {
+            drop(stderr);
             terminate_blocked_cgroup(child, cgroup_directory)?;
             return Err(ExecutionError::Io {
                 stage: "starting Bubblewrap stdout reader",
