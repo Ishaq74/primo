@@ -383,9 +383,10 @@ Références amont :
 Le lanceur épingle aussi le binaire Bubblewrap : il canonicalise le chemin,
 ouvre le fichier final sans suivre un lien, conserve le descripteur et exécute
 par `/proc/self/fd/N`. Le fichier doit être régulier, exécutable, possédé par
-root, sans bits setuid/setgid, sans xattr `security.capability` et non
-inscriptible par groupe/autres. Ces restrictions évitent qu'un exec privilégié
-efface le `PR_SET_PDEATHSIG` posé sur le monitor. La sonde `--version` s'exécute depuis le même descripteur épinglé ;
+root et non inscriptible par groupe/autres. Le lanceur passe
+`--die-with-parent` : Bubblewrap pose lui-même `PR_SET_PDEATHSIG` sur son
+monitor après la perte des privilèges, puis sur le processus sandbox avant
+l'exécution. La sonde `--version` s'exécute depuis le même descripteur épinglé ;
 sa sortie est bornée à 256 octets et à cinq secondes. Le parseur accepte
 `major.minor.patch` stable et refuse toute version antérieure à 0.12.0.
 Aucune dépendance n'a été ajoutée : `serde_json` était déjà une dépendance du
