@@ -1281,6 +1281,24 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn lint_target_symlinks_are_rejected_without_following_them() {
+        use std::os::unix::fs::symlink;
+
+        let outside = tempfile::tempdir().unwrap();
+        let outside_file = outside.path().join("outside.md");
+        fs::write(&outside_file, "# Outside\\n").unwrap();
+
+        let workspace = tempfile::tempdir().unwrap();
+        let linked_file = workspace.path().join("linked.md");
+        symlink(&outside_file, &linked_file).unwrap();
+
+        let result = LintEngine::new().run(LintRequest::new(&linked_file));
+        assert!(matches!(result, Err(LintError::InvalidTarget(_))));
+        assert_eq!(fs::read_to_string(&outside_file).unwrap(), "# Outside\\n");
+    }
+
     #[test]
     fn markdown_file_is_analyzed_without_being_modified_by_default() {
         let directory = tempfile::tempdir().unwrap();
