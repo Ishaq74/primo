@@ -808,10 +808,12 @@ pub(crate) struct CgroupControllerLease {
 
 impl CgroupControllerLease {
     pub(crate) fn release(
-        self,
+        &mut self,
         parent: &File,
     ) -> Result<(), CgroupControllerActivationError> {
-        release_controller_activations(parent, &self.activated)
+        release_controller_activations(parent, &self.activated)?;
+        self.activated.clear();
+        Ok(())
     }
 }
 
