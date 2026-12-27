@@ -234,7 +234,7 @@ impl Workspace {
         } else {
             // A repository can contain FIFOs. Opening one for blocking reads
             // before fstat would let it hang the analyzer.
-            flags |= libc::O_NONBLOCK;
+            flags |= libc::O_NONBLOCK | libc::O_NOCTTY;
         }
 
         // SAFETY: directory is a live directory descriptor and name is one
