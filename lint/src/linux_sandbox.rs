@@ -503,9 +503,9 @@ mod tests {
         );
         let directory = tempdir().unwrap();
         let outside = tempdir().unwrap();
-        fs::write(outside.path().join("memory.max"), "2147483648\\n").unwrap();
+        fs::write(outside.path().join("memory.max"), "2147483648\n").unwrap();
         symlink(outside.path().join("memory.max"), directory.path().join("memory.max")).unwrap();
-        fs::write(directory.path().join("pids.max"), "64\\n").unwrap();
+        fs::write(directory.path().join("pids.max"), "64\n").unwrap();
 
         let directory_handle = File::open(directory.path()).unwrap();
         assert!(matches!(
