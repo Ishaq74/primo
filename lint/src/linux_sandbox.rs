@@ -946,10 +946,7 @@ fn configure_parent_death_signal(command: &mut Command) {
                 return Err(io::Error::last_os_error());
             }
             if libc::getppid() != expected_parent {
-                return Err(io::Error::new(
-                    io::ErrorKind::BrokenPipe,
-                    "sandbox broker exited before Bubblewrap exec",
-                ));
+                return Err(io::Error::from_raw_os_error(libc::EPIPE));
             }
             Ok(())
         });
