@@ -705,6 +705,44 @@ pub(crate) fn kill_cgroup_processes_and_wait(
         return Err(CgroupKillError::NotCgroup2);
     }
 
+    let cgroup_type = read_control_text(cgroup_directory, "cgroup.type")
+        .map_err(CgroupKillError::Readback)?;
+    if cgroup_type.trim() != "domain" {
+        return Err(CgroupKillError::NotDomain);
+    }
+
+    let subtree_control = read_control_text(cgroup_directory, "cgroup.subtree_control")
+        .map_err(CgroupKillError::Readback)?;
+    if !subtree_control.trim().is_empty() {
+        return Err(CgroupKillError::HasChildControllers);
+    }
+
+    let events = read_control_text(cgroup_directory, "cgroup.events")
+        .map_err(CgroupKillError::Readback)?;
+    if parse_cgroup_populated(&events)? {
+        return Err(CgroupKillError::NotEmpty);
+    }
+
+    let directory_path =
+        PathBuf::from(format!("/proc/self/fd/{}", cgroup_directory.as_raw_fd()));
+    let entries = fs::read_dir(&directory_path).map_err(|source| CgroupKillError::Io {
+        path: directory_path.clone(),
+        source,
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|source| CgroupKillError::Io {
+            path: directory_path.clone(),
+            source,
+        })?;
+        let file_type = entry.file_type().map_err(|source| CgroupKillError::Io {
+            path: entry.path(),
+            source,
+        })?;
+        if file_type.is_dir() {
+            return Err(CgroupKillError::HasChildCgroups);
+        }
+    }
+
     let path = PathBuf::from("cgroup.kill");
     let control = std::ffi::CString::new("cgroup.kill")
         .expect("static control name contains no NUL");
@@ -788,6 +826,10 @@ fn parse_cgroup_populated(events: &str) -> Result<bool, CgroupKillError> {
 #[derive(Debug)]
 pub(crate) enum CgroupKillError {
     NotCgroup2,
+    NotDomain,
+    NotEmpty,
+    HasChildControllers,
+    HasChildCgroups,
     Unsupported,
     InvalidTimeout,
     Io { path: PathBuf, source: io::Error },
@@ -800,6 +842,10 @@ impl std::fmt::Display for CgroupKillError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotCgroup2 => formatter.write_str("kill target is not on cgroup v2"),
+            Self::NotDomain => formatter.write_str("kill target must be a domain cgroup"),
+            Self::NotEmpty => formatter.write_str("sandbox cgroup must be empty before launch"),
+            Self::HasChildControllers => formatter.write_str("sandbox cgroup must not enable controllers for child cgroups"),
+            Self::HasChildCgroups => formatter.write_str("sandbox cgroup must be a leaf without child cgroups"),
             Self::Unsupported => formatter.write_str("cgroup.kill is not available"),
             Self::InvalidTimeout => formatter.write_str("cgroup kill timeout must be non-zero"),
             Self::Io { path, source } => {
