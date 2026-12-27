@@ -2784,12 +2784,11 @@ mod tests {
         set_descriptor_close_on_exec(descriptor).unwrap();
 
         let mut command = Command::new("/bin/sh");
-        command.args([
-            "-c",
-            "test -e /proc/self/fd/$1",
-            "sh",
-            &descriptor.to_string(),
-        ]);
+        command
+            .arg("-c")
+            .arg("test -e /proc/self/fd/$1")
+            .arg("sh")
+            .arg(descriptor.to_string());
         configure_inherited_descriptors(&mut command, &[], &[descriptor]).unwrap();
         assert!(command.status().unwrap().success());
 
