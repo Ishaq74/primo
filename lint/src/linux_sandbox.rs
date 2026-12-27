@@ -2547,7 +2547,7 @@ fn open_trusted_bubblewrap(executable: &Path) -> Result<File, CgroupBlockedLaunc
     if !metadata.file_type().is_file()
         || metadata.uid() != 0
         || mode & 0o022 != 0
-        || mode & (libc::S_ISUID | libc::S_ISGID) != 0
+        || mode & 0o6000 != 0
         || mode & 0o111 == 0
     {
         return Err(CgroupBlockedLaunchError::ExecutableNotTrusted(canonical));
