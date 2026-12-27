@@ -260,3 +260,12 @@ Cette primitive est le premier pas mutateur du cycle de vie cgroup, mais elle ne
 Chaque contrôle est ouvert relativement au descripteur du cgroup avec `O_WRONLY | O_CLOEXEC | O_NOFOLLOW`. La commande est envoyée en un seul appel `write` (avec nouvelle tentative uniquement sur `EINTR`) ; une écriture partielle est traitée comme un échec plutôt que de découper une commande cgroup en plusieurs écritures. Une erreur après la première limite peut donc laisser une configuration partielle dans le cgroup vide : l'appelant doit conserver le handle et empêcher tout lancement, puis traiter l'échec et le nettoyage.
 
 Le helper n'active pas les contrôleurs du parent et ne déplace aucun processus. Il suppose un sous-cgroup vide déjà créé, avec `memory` et `pids` disponibles dans sa hiérarchie. Le test unitaire vérifie le refus d'un répertoire ordinaire avant toute écriture ; la réussite réelle de l'application et du read-back doit encore être couverte sur un cgroup v2 délégué.
+
+
+### Préconditions d'activation des contrôleurs cgroup
+
+Le helper probe_cgroup_controller_readiness ajoute un diagnostic en lecture seule du cgroup parent, depuis son descripteur déjà ouvert et vérifié. Il lit cgroup.type, cgroup.procs, cgroup.controllers et cgroup.subtree_control avec des ouvertures relatives openat et O_NOFOLLOW.
+
+L'état n'est considéré comme pré-éligible à l'activation des contrôleurs de domaine que si le type est exactement "domain", si aucun PID n'est présent dans cgroup.procs, et si les contrôleurs "memory" et "pids" sont disponibles. Les états "threaded" et "domain threaded" ne satisfont pas cette condition. Le parseur refuse aussi les types inconnus et les lignes PID invalides. Il distingue les contrôleurs disponibles de ceux déjà activés pour les enfants.
+
+Ce résultat est une observation ponctuelle, pas un verrou ni une réservation : un autre processus peut rejoindre le cgroup ou modifier son état après le probe. Le noyau reste l'autorité finale et doit valider la règle no-internal-process au moment de l'écriture dans cgroup.subtree_control. Cette étape n'effectue aucune activation, ne déplace aucun processus et ne lance aucun enfant. Il reste à concevoir un superviseur/barrière qui puisse libérer le parent sans laisser démarrer de charge non fiable avant le placement et la vérification des quotas.
