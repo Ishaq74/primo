@@ -550,7 +550,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     #[test]
-    fn opens_cgroup_beneath_root_and_rejects_symlink_components() {
+    fn refuses_non_cgroup_filesystems_and_symlink_components() {
         use std::os::unix::fs::symlink;
         let root = tempdir().unwrap();
         let mount = root.path().join("sys/fs/cgroup");
