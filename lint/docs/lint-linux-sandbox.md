@@ -224,3 +224,21 @@ Integration tests must distinguish “host does not support this prerequisite”
 ## 8. Explicit non-goals
 
 This backend is not a VM and does not defend against kernel vulnerabilities, host compromise, privileged hostile host processes, hardware attacks, or defects in Bubblewrap or the kernel. Its guarantees apply only to the documented and tested Linux configurations.
+
+
+### Observation des permissions d'ouverture cgroup
+
+Le helper `probe_cgroup_write_access` complète le diagnostic sans écrire
+dans les pseudo-fichiers cgroup. À partir du descripteur du répertoire déjà
+vérifié, il tente d'ouvrir `cgroup.subtree_control` et `cgroup.procs` en
+`O_WRONLY | O_CLOEXEC | O_NOFOLLOW`, puis ferme immédiatement les handles.
+Un refus de permission est rapporté comme une capacité d'ouverture absente ;
+les autres erreurs sont conservées comme erreurs de diagnostic.
+
+Cette observation est volontairement limitée : pouvoir ouvrir ces deux
+contrôles ne prouve ni le droit de créer un sous-répertoire, ni le respect de
+la règle « no internal processes », ni la possibilité d'activer chaque
+contrôleur, ni la réussite de l'écriture d'un quota. Aucun octet n'est écrit
+et aucun processus n'est déplacé. La création d'un cgroup dédié et la
+vérification effective des limites restent à implémenter derrière une
+barrière de lancement sûre.
