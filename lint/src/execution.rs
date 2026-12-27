@@ -1219,6 +1219,26 @@ pub(crate) fn read_bounded<R: Read>(mut reader: R, limit: usize) -> std::io::Res
     Ok((captured, truncated))
 }
 
+#[cfg(test)]
+mod bounded_output_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn bounded_reader_retains_only_the_limit_and_marks_truncation() {
+        let (captured, truncated) = read_bounded(Cursor::new(b"abcdefgh"), 3).unwrap();
+        assert_eq!(captured, b"abc");
+        assert!(truncated);
+    }
+
+    #[test]
+    fn bounded_reader_does_not_mark_exact_limit_as_truncated() {
+        let (captured, truncated) = read_bounded(Cursor::new(b"abc"), 3).unwrap();
+        assert_eq!(captured, b"abc");
+        assert!(!truncated);
+    }
+}
+
 fn terminate_process_tree(child: &mut std::process::Child) {
     #[cfg(unix)]
     {
