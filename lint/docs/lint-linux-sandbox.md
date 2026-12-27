@@ -332,3 +332,6 @@ Précondition de nettoyage renforcée : avant même de démarrer Bubblewrap, spa
 
 
 Correction de construction des arguments : --block-fd 0 est désormais placé au tout début de la ligne de commande Bubblewrap, avant tous les arguments fournis par le backend. Cela fonctionne aussi lorsque la commande Bubblewrap ne contient pas de séparateur explicite -- ; l'option ne risque donc pas d'être interprétée comme un argument de la commande invitée.
+
+
+Le processus Bubblewrap lui-même est maintenant lancé avec un environnement hôte vidé (env_clear), un répertoire courant fixé à "/" et stdout/stderr capturés dans des pipes. Aucun PATH, HOME, token ou variable arbitraire du processus Primo n'est hérité par le lanceur. L'environnement destiné à Cargo doit être construit explicitement dans la configuration Bubblewrap via les options de l'environnement invité, et les sorties doivent être lues de façon bornée par le superviseur. Cette primitive n'implémente pas encore cette lecture bornée.
