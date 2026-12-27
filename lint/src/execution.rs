@@ -1202,7 +1202,7 @@ impl ProcessRunner for SystemProcessRunner {
     }
 }
 
-pub(crate) fn read_bounded<R: Read>(mut reader: R, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {
+fn read_bounded<R: Read>(mut reader: R, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {
     let mut captured = Vec::new();
     let mut buffer = [0_u8; 8 * 1024];
     let mut truncated = false;
