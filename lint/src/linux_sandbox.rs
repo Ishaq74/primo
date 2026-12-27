@@ -757,6 +757,42 @@ fn require_cgroup_kill_control(
     Ok(())
 }
 
+fn validate_inherited_directories(directories: &[File]) -> Result<Vec<RawFd>, CgroupBlockedLaunchError> {
+    let mut descriptors = Vec::with_capacity(directories.len());
+    let mut seen = BTreeSet::new();
+
+    for directory in directories {
+        let descriptor = directory.as_raw_fd();
+        if descriptor <= libc::STDERR_FILENO {
+            return Err(CgroupBlockedLaunchError::InheritedDescriptorReserved(
+                descriptor,
+            ));
+        }
+        if !seen.insert(descriptor) {
+            return Err(CgroupBlockedLaunchError::DuplicateInheritedDescriptor(
+                descriptor,
+            ));
+        }
+
+        // SAFETY: directory owns this descriptor for the duration of validation.
+        let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
+        if flags < 0 {
+            return Err(CgroupBlockedLaunchError::InvalidInheritedDescriptor {
+                descriptor,
+                source: io::Error::last_os_error(),
+            });
+        }
+        if flags & libc::FD_CLOEXEC == 0 {
+            return Err(CgroupBlockedLaunchError::InheritedDescriptorNotCloseOnExec(
+                descriptor,
+            ));
+        }
+        descriptors.push(descriptor);
+    }
+
+    Ok(descriptors)
+}
+
 /// Spawn Bubblewrap with its exec barrier closed, place its PID in the target
 /// cgroup, verify membership, and only then release the barrier.
 ///
@@ -768,6 +804,7 @@ fn require_cgroup_kill_control(
 pub(crate) fn spawn_blocked_bubblewrap(
     executable: &Path,
     arguments: &[std::ffi::OsString],
+    inherited_directories: &[File],
     cgroup_directory: &File,
 ) -> Result<Child, CgroupBlockedLaunchError> {
     if !executable.is_absolute() {
@@ -779,6 +816,8 @@ pub(crate) fn spawn_blocked_bubblewrap(
     }) {
         return Err(CgroupBlockedLaunchError::CallerOwnsBlockFd);
     }
+
+    let inherited_descriptors = validate_inherited_directories(inherited_directories)?;
 
     require_cgroup_kill_control(cgroup_directory)
         .map_err(CgroupBlockedLaunchError::TeardownUnavailable)?;
@@ -795,6 +834,36 @@ pub(crate) fn spawn_blocked_bubblewrap(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+
+    if !inherited_descriptors.is_empty() {
+        use std::os::unix::process::CommandExt;
+
+        // The parent keeps every File alive. Only the post-fork child clears
+        // FD_CLOEXEC, and only for this explicit allowlist.
+        let descriptors = inherited_descriptors;
+        // SAFETY: the pre-exec closure only calls fcntl on descriptors retained
+        // by inherited_directories. It performs no allocation, locking, or
+        // interaction with Rust-owned shared state after fork.
+        unsafe {
+            command.pre_exec(move || {
+                for descriptor in &descriptors {
+                    let flags = libc::fcntl(*descriptor, libc::F_GETFD);
+                    if flags < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if libc::fcntl(
+                        *descriptor,
+                        libc::F_SETFD,
+                        flags & !libc::FD_CLOEXEC,
+                    ) < 0
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
 
     let mut child = command.spawn().map_err(CgroupBlockedLaunchError::Spawn)?;
     let placement = move_process_to_cgroup(cgroup_directory, child.id());
@@ -1141,6 +1210,10 @@ pub(crate) enum CgroupBlockedLaunchError {
     ExecutableMustBeAbsolute,
     CallerOwnsBlockFd,
     TeardownUnavailable(CgroupKillError),
+    InheritedDescriptorReserved(RawFd),
+    DuplicateInheritedDescriptor(RawFd),
+    InvalidInheritedDescriptor { descriptor: RawFd, source: io::Error },
+    InheritedDescriptorNotCloseOnExec(RawFd),
     Spawn(io::Error),
     Placement(CgroupProcessPlacementError),
     Release(io::Error),
@@ -1152,6 +1225,10 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
             Self::ExecutableMustBeAbsolute => formatter.write_str("Bubblewrap executable path must be absolute"),
             Self::CallerOwnsBlockFd => formatter.write_str("caller must not supply --block-fd; the launcher owns it"),
             Self::TeardownUnavailable(source) => write!(formatter, "safe cgroup teardown is unavailable: {source}"),
+            Self::InheritedDescriptorReserved(descriptor) => write!(formatter, "inherited directory descriptor {descriptor} overlaps standard I/O"),
+            Self::DuplicateInheritedDescriptor(descriptor) => write!(formatter, "inherited directory descriptor {descriptor} was supplied more than once"),
+            Self::InvalidInheritedDescriptor { descriptor, source } => write!(formatter, "checking inherited directory descriptor {descriptor}: {source}"),
+            Self::InheritedDescriptorNotCloseOnExec(descriptor) => write!(formatter, "inherited directory descriptor {descriptor} must be close-on-exec in the parent"),
             Self::Spawn(source) => write!(formatter, "spawning blocked Bubblewrap: {source}"),
             Self::Placement(source) => write!(formatter, "placing blocked Bubblewrap in cgroup: {source}"),
             Self::Release(source) => write!(formatter, "releasing Bubblewrap exec barrier: {source}"),
@@ -1162,6 +1239,7 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
 impl std::error::Error for CgroupBlockedLaunchError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::InvalidInheritedDescriptor { source, .. } => Some(source),
             Self::Spawn(source) | Self::Release(source) => Some(source),
             Self::Placement(source) => Some(source),
             Self::TeardownUnavailable(source) => Some(source),
@@ -2290,6 +2368,62 @@ mod tests {
     }
 
     #[test]
+    fn selected_directory_handles_are_inherited_only_by_the_child() {
+        use std::os::fd::AsRawFd;
+
+        let directory = tempdir().unwrap();
+        let handle = File::open(directory.path()).unwrap();
+        let descriptor = handle.as_raw_fd();
+
+        // SAFETY: handle owns a live descriptor for this check.
+        let parent_flags = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
+        assert!(parent_flags >= 0);
+        assert_ne!(parent_flags & libc::FD_CLOEXEC, 0);
+
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg(format!("test -d /proc/self/fd/{descriptor}"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let inherited = validate_inherited_directories(std::slice::from_ref(&handle)).unwrap();
+        assert_eq!(inherited, vec![descriptor]);
+
+        use std::os::unix::process::CommandExt;
+        let descriptors = inherited;
+        // SAFETY: the closure only uses fcntl on the live descriptor retained
+        // by handle, and performs no allocation or locking after fork.
+        unsafe {
+            command.pre_exec(move || {
+                for descriptor in &descriptors {
+                    let flags = libc::fcntl(*descriptor, libc::F_GETFD);
+                    if flags < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if libc::fcntl(
+                        *descriptor,
+                        libc::F_SETFD,
+                        flags & !libc::FD_CLOEXEC,
+                    ) < 0
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
+        }
+
+        let status = command.status().unwrap();
+        assert!(status.success(), "selected directory FD was not inherited");
+
+        // The parent descriptor must remain protected after the child exec.
+        // SAFETY: handle still owns the same live descriptor.
+        let parent_flags_after = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
+        assert!(parent_flags_after >= 0);
+        assert_ne!(parent_flags_after & libc::FD_CLOEXEC, 0);
+    }
+
+    #[test]
     fn blocked_launcher_is_killed_without_release_when_cgroup_placement_fails() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -2309,6 +2443,7 @@ mod tests {
         let result = spawn_blocked_bubblewrap(
             &executable,
             &[std::ffi::OsString::from("--"), std::ffi::OsString::from("true")],
+            &[],
             &File::open(directory.path()).unwrap(),
         );
         assert!(matches!(
