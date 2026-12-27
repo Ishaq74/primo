@@ -2041,7 +2041,7 @@ fn find_nested_mount_points(
     contents: &str,
     source: &Path,
 ) -> Result<Vec<PathBuf>, CgroupProbeError> {
-    if !is_normalized_absolute_path(source) {
+    if contents.is_empty() || !is_normalized_absolute_path(source) {
         return Err(CgroupProbeError::InvalidMountInfo);
     }
 
