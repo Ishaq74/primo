@@ -299,3 +299,6 @@ Le helper kill_cgroup_processes_and_wait vérifie d'abord le type cgroup v2, éc
 Si cgroup.kill est absent, le helper retourne explicitement Unsupported : il ne prétend pas avoir arrêté l'arbre et n'utilise pas encore de repli par énumération des PID. Si l'écriture réussit mais que la lecture d'état échoue ou expire, l'appelant doit considérer le nettoyage comme non confirmé et ne pas supprimer le cgroup ni annoncer une exécution terminée proprement. Le helper ne supprime pas le répertoire cgroup.
 
 Les tests vérifient le parseur de populated et le refus d'un système de fichiers ordinaire sans écriture. Le comportement positif nécessite encore un cgroup v2 délégué contenant un processus de test ; il faut aussi ajouter le repli sûr pour les noyaux sans cgroup.kill avant de prétendre couvrir toutes les configurations Linux.
+
+
+Durcissement complémentaire : les sous-cgroups créés par create_cgroup_child demandent maintenant le mode 0700 à mkdirat, afin de limiter l'accès au répertoire aux permissions du propriétaire. Cette restriction réduit l'exposition locale des contrôles, sans prétendre isoler le cgroup d'autres processus exécutés sous le même UID.
