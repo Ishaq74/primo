@@ -2989,6 +2989,21 @@ mod tests {
     }
 
     #[test]
+    fn pre_exec_cgroup_writer_emits_the_current_process_id() {
+        use std::{io::Read, os::fd::AsRawFd};
+
+        let (mut reader, writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        write_current_pid_to_cgroup_procs(writer.as_raw_fd()).unwrap();
+        drop(writer);
+
+        let mut contents = String::new();
+        reader.read_to_string(&mut contents).unwrap();
+        // SAFETY: getpid has no preconditions.
+        let current_pid = unsafe { libc::getpid() };
+        assert_eq!(contents, format!("{current_pid}\n"));
+    }
+
+    #[test]
     fn bubblewrap_info_pipe_yields_the_distinct_sandbox_child_pid() {
         let (mut reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
         writer
