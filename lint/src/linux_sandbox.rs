@@ -942,7 +942,7 @@ fn configure_parent_death_signal(command: &mut Command) {
     // before PR_SET_PDEATHSIG is installed.
     unsafe {
         command.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) < 0 {
                 return Err(io::Error::last_os_error());
             }
             if libc::getppid() != expected_parent {
