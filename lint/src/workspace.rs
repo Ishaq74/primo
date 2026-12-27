@@ -695,6 +695,36 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn pinned_directory_handle_survives_path_replacement() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("source");
+        let renamed_source = directory.path().join("pinned-source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("marker"), "original").unwrap();
+
+        let workspace = Workspace::open(directory.path()).unwrap();
+        let pinned = workspace
+            .open_unix_directory_relative(Path::new("source"))
+            .unwrap();
+
+        fs::rename(&source, &renamed_source).unwrap();
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("marker"), "replacement").unwrap();
+
+        let mut marker =
+            Workspace::open_unix_child(&pinned, OsStr::new("marker"), false).unwrap();
+        let mut contents = String::new();
+        marker.read_to_string(&mut contents).unwrap();
+
+        assert_eq!(contents, "original");
+        assert_eq!(
+            workspace.read_to_string(Path::new("source/marker")).unwrap(),
+            "replacement"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn refuses_symlink_components() {
         use std::os::unix::fs::symlink;
 
