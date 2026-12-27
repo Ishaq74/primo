@@ -869,7 +869,7 @@ impl std::error::Error for CgroupKillError {
 }
 
 /// Confirm that cgroup.kill is available and writable before starting a payload.
-fn require_cgroup_kill_control(
+fn validate_sandbox_cgroup(
     cgroup_directory: &File,
 ) -> Result<(), CgroupKillError> {
     let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
@@ -1194,7 +1194,7 @@ pub(crate) fn spawn_blocked_bubblewrap(
     }
 
     ensure_mount_sources_have_no_submounts(mount_plan)?;
-    require_cgroup_kill_control(cgroup_directory)
+    validate_sandbox_cgroup(cgroup_directory)
         .map_err(CgroupBlockedLaunchError::TeardownUnavailable)?;
 
     // Bubblewrap has two distinct barriers: the userns barrier holds its
