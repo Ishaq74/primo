@@ -556,17 +556,20 @@ mod sandbox_watchdog_tests {
     #[test]
     fn watchdog_disarm_byte_exits_without_killing_cgroup() {
         let mut kill_file = tempfile::tempfile().unwrap();
+        let helper_kill_file = kill_file.try_clone().unwrap();
         let (helper, mut parent) = UnixStream::pair().unwrap();
         let helper_thread = std::thread::spawn(move || {
-            run_sandbox_watchdog_loop(helper.as_raw_fd(), kill_file.as_raw_fd())
+            run_sandbox_watchdog_loop(helper.as_raw_fd(), helper_kill_file.as_raw_fd())
         });
 
         parent.write_all(&[0]).unwrap();
         drop(parent);
         helper_thread.join().unwrap().unwrap();
 
-        // The helper owns kill_file until the thread exits; read it again via
-        // a separate descriptor after the writer has been dropped.
+        kill_file.seek(SeekFrom::Start(0)).unwrap();
+        let mut contents = String::new();
+        kill_file.read_to_string(&mut contents).unwrap();
+        assert!(contents.is_empty());
     }
 
     #[test]
