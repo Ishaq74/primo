@@ -100,6 +100,21 @@ impl MountPlan {
         self.add_validated(source, source_handle, destination, access)
     }
 
+    /// Pin a workspace-relative directory and add it as a mount source.
+    pub(crate) fn add_workspace_directory(
+        &mut self,
+        workspace: &Workspace,
+        relative_source: &Path,
+        destination: &Path,
+        access: MountAccess,
+    ) -> Result<(), MountPlanError> {
+        let source = workspace.canonical_root_path().join(relative_source);
+        let source_handle = workspace
+            .open_unix_directory_relative(relative_source)
+            .map_err(|error| MountPlanError::SourceUnavailable(error.to_string()))?;
+        self.add_pinned(&source, source_handle, destination, access)
+    }
+
     /// Add a source already pinned by Workspace. The path is checked against
     /// the opened object before the handle is retained by the plan.
     pub(crate) fn add_pinned(
