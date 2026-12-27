@@ -4204,6 +4204,7 @@ mod tests {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        let child_pid = child.id();
         let cgroup = tempfile::tempdir().unwrap();
         let cancellation = crate::execution::CancellationToken::new();
 
@@ -4225,7 +4226,7 @@ mod tests {
             &cancellation,
         )
         .is_err());
-        assert!(child.try_wait().unwrap().is_some());
+        assert!(!PathBuf::from(format!("/proc/{child_pid}")).exists());
     }
 
     #[test]
