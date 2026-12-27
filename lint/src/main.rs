@@ -188,6 +188,22 @@ fn run_sandbox_watchdog(
         eprintln!("primo: watchdog control descriptor is not a Unix socket");
         return 2;
     }
+    let mut socket_type: libc::c_int = 0;
+    let mut socket_type_len = std::mem::size_of_val(&socket_type) as libc::socklen_t;
+    // SAFETY: getsockopt writes one integer into a valid output pointer.
+    if unsafe {
+        libc::getsockopt(
+            control_fd,
+            libc::SOL_SOCKET,
+            libc::SO_TYPE,
+            (&mut socket_type as *mut libc::c_int).cast(),
+            &mut socket_type_len,
+        )
+    } < 0 || socket_type != libc::SOCK_STREAM
+    {
+        eprintln!("primo: watchdog control descriptor is not a stream socket");
+        return 2;
+    }
 
     // If the broker died before this helper was scheduled, fail closed now.
     // SAFETY: getppid has no preconditions.
