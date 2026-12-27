@@ -1038,6 +1038,12 @@ pub(crate) fn spawn_blocked_bubblewrap(
         return Err(CgroupBlockedLaunchError::Placement(error));
     }
 
+    if let Err(error) = verify_child_mount_plan(child.id(), mount_plan) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+
     let release = match child.stdin.as_mut() {
         Some(stdin) => stdin.write_all(&[0]),
         None => Err(io::Error::new(
@@ -1383,6 +1389,19 @@ pub(crate) enum CgroupBlockedLaunchError {
         source: PathBuf,
         mount_points: Vec<PathBuf>,
     },
+    MountDestinationMissing(PathBuf),
+    NestedSandboxMounts {
+        destination: PathBuf,
+        mount_points: Vec<PathBuf>,
+    },
+    MountTargetUnavailable {
+        destination: PathBuf,
+        source: io::Error,
+    },
+    MountIdentityMismatch {
+        source: PathBuf,
+        destination: PathBuf,
+    },
     TeardownUnavailable(CgroupKillError),
     InheritedDescriptorReserved(RawFd),
     InheritedDescriptorNotDirectory(RawFd),
@@ -1409,6 +1428,28 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
                 source.display(),
                 mount_points.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ")
             ),
+            Self::MountDestinationMissing(destination) => write!(
+                formatter,
+                "Bubblewrap did not mount the planned destination {}",
+                destination.display()
+            ),
+            Self::NestedSandboxMounts { destination, mount_points } => write!(
+                formatter,
+                "sandbox destination {} contains unexpected nested mounts: {}",
+                destination.display(),
+                mount_points.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ")
+            ),
+            Self::MountTargetUnavailable { destination, source } => write!(
+                formatter,
+                "verifying sandbox mount destination {}: {source}",
+                destination.display()
+            ),
+            Self::MountIdentityMismatch { source, destination } => write!(
+                formatter,
+                "sandbox destination {} does not refer to pinned source {}",
+                destination.display(),
+                source.display()
+            ),
             Self::TeardownUnavailable(source) => write!(formatter, "safe cgroup teardown is unavailable: {source}"),
             Self::InheritedDescriptorReserved(descriptor) => write!(formatter, "inherited directory descriptor {descriptor} overlaps standard I/O"),
             Self::InheritedDescriptorNotDirectory(descriptor) => write!(formatter, "inherited descriptor {descriptor} does not refer to a directory"),
@@ -1426,6 +1467,7 @@ impl std::error::Error for CgroupBlockedLaunchError {
         match self {
             Self::InvalidInheritedDescriptor { source, .. } => Some(source),
             Self::MountInfoProbe(source) => Some(source),
+            Self::MountTargetUnavailable { source, .. } => Some(source),
             Self::Spawn(source) | Self::Release(source) => Some(source),
             Self::Placement(source) => Some(source),
             Self::TeardownUnavailable(source) => Some(source),
@@ -2039,15 +2081,12 @@ fn find_unified_cgroup(contents: &str) -> Option<PathBuf> {
     })
 }
 
-fn find_nested_mount_points(
-    contents: &str,
-    source: &Path,
-) -> Result<Vec<PathBuf>, CgroupProbeError> {
-    if contents.is_empty() || !is_normalized_absolute_path(source) {
+fn parse_mount_points(contents: &str) -> Result<Vec<PathBuf>, CgroupProbeError> {
+    if contents.is_empty() {
         return Err(CgroupProbeError::InvalidMountInfo);
     }
 
-    let mut nested = Vec::new();
+    let mut mount_points = Vec::new();
     for line in contents.lines() {
         let (before_separator, _) = line
             .split_once(" - ")
@@ -2061,12 +2100,27 @@ fn find_nested_mount_points(
         if !is_normalized_absolute_path(&mount_point) {
             return Err(CgroupProbeError::InvalidMountInfo);
         }
-        if mount_point != source && mount_point.starts_with(source) {
-            nested.push(mount_point);
-        }
+        mount_points.push(mount_point);
     }
 
-    Ok(nested)
+    if mount_points.is_empty() {
+        return Err(CgroupProbeError::InvalidMountInfo);
+    }
+    Ok(mount_points)
+}
+
+fn find_nested_mount_points(
+    contents: &str,
+    source: &Path,
+) -> Result<Vec<PathBuf>, CgroupProbeError> {
+    if !is_normalized_absolute_path(source) {
+        return Err(CgroupProbeError::InvalidMountInfo);
+    }
+
+    Ok(parse_mount_points(contents)?
+        .into_iter()
+        .filter(|mount_point| mount_point != source && mount_point.starts_with(source))
+        .collect())
 }
 
 fn path_for_directory_handle(directory: &File) -> Result<PathBuf, CgroupProbeError> {
@@ -2094,6 +2148,75 @@ fn path_for_directory_handle(directory: &File) -> Result<PathBuf, CgroupProbeErr
         return Err(CgroupProbeError::InvalidMountInfo);
     }
     Ok(resolved)
+}
+
+fn verify_child_mount_plan(
+    child_pid: u32,
+    mount_plan: &MountPlan,
+) -> Result<(), CgroupBlockedLaunchError> {
+    if mount_plan.mounts().is_empty() {
+        return Ok(());
+    }
+
+    let mountinfo_path = PathBuf::from(format!("/proc/{child_pid}/mountinfo"));
+    let mountinfo = read_to_string(&mountinfo_path)
+        .map_err(CgroupBlockedLaunchError::MountInfoProbe)?;
+    let mount_points =
+        parse_mount_points(&mountinfo).map_err(CgroupBlockedLaunchError::MountInfoProbe)?;
+
+    for mount in mount_plan.mounts() {
+        let destination = mount.destination();
+        if !mount_points.iter().any(|point| point == destination) {
+            return Err(CgroupBlockedLaunchError::MountDestinationMissing(
+                destination.to_path_buf(),
+            ));
+        }
+
+        let nested = mount_points
+            .iter()
+            .filter(|point| *point != destination && point.starts_with(destination))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !nested.is_empty() {
+            return Err(CgroupBlockedLaunchError::NestedSandboxMounts {
+                destination: destination.to_path_buf(),
+                mount_points: nested,
+            });
+        }
+
+        let relative_destination = destination
+            .strip_prefix("/")
+            .map_err(|_| CgroupBlockedLaunchError::MountDestinationMissing(
+                destination.to_path_buf(),
+            ))?;
+        let target_path = PathBuf::from(format!("/proc/{child_pid}/root"))
+            .join(relative_destination);
+        let target_metadata =
+            fs::metadata(&target_path).map_err(|source| {
+                CgroupBlockedLaunchError::MountTargetUnavailable {
+                    destination: destination.to_path_buf(),
+                    source,
+                }
+            })?;
+        let source_metadata = mount
+            .source_handle()
+            .metadata()
+            .map_err(|source| CgroupBlockedLaunchError::MountTargetUnavailable {
+                destination: destination.to_path_buf(),
+                source,
+            })?;
+        if !target_metadata.is_dir()
+            || target_metadata.dev() != source_metadata.dev()
+            || target_metadata.ino() != source_metadata.ino()
+        {
+            return Err(CgroupBlockedLaunchError::MountIdentityMismatch {
+                source: mount.source().to_path_buf(),
+                destination: destination.to_path_buf(),
+            });
+        }
+    }
+
+    Ok(())
 }
 
 fn ensure_mount_sources_have_no_submounts(
