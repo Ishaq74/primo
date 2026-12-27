@@ -1091,6 +1091,25 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn replacement_refuses_a_fifo_without_blocking() {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pipe.md");
+        let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: name is NUL-terminated and the FIFO is created inside this
+        // test's private temporary directory.
+        let result = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+        assert_eq!(result, 0, "mkfifo failed: {}", io::Error::last_os_error());
+
+        let workspace = Workspace::open(directory.path()).unwrap();
+        assert!(workspace
+            .replace_file_if_unchanged(&path, "", "replacement", None)
+            .is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn replacement_refuses_a_symlink_target() {
         use std::os::unix::fs::symlink;
 
