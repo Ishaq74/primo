@@ -1128,10 +1128,10 @@ fn cleanup_bootstrap_failure(
 ///
 /// The executable must be a trusted Bubblewrap binary. The mount plan owns
 /// every source handle and generates the matching bind-fd arguments and
-/// descriptor allowlist together. This function owns info-fd, userns-block-fd,
-/// block-fd, and the isolated --proc /proc mount; it requires --unshare-user,
-/// --unshare-pid, and an explicit -- command separator, and reserves /proc
-/// against caller-provided mounts.
+/// descriptor allowlist together. This function owns info-fd, block-fd, and
+/// the isolated --proc /proc mount; it requires --unshare-user, --unshare-pid,
+/// and an explicit -- command separator, and reserves /proc against
+/// caller-provided mounts.
 /// Only the plan's source handles and the two bootstrap descriptors are made
 /// inheritable in the Bubblewrap process. The monitor also receives a
 /// parent-death signal; --die-with-parent ties the sandbox child to the monitor.
