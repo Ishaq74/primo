@@ -1328,6 +1328,13 @@ fn cleanup_bootstrap_failure(
 /// The parent verifies that both processes inherited cgroup membership. It
 /// then waits until the sandbox child is blocked in the post-setup block-fd
 /// read, verifies the final mount namespace, and only then releases the payload. Any failure after spawn triggers cgroup teardown and reaping.
+fn network_namespace_option(policy: NetworkPolicy) -> Option<&'static str> {
+    match policy {
+        NetworkPolicy::Deny => Some("--unshare-net"),
+        NetworkPolicy::Allow => None,
+    }
+}
+
 pub(crate) struct BlockedBubblewrap {
     child: Child,
     watchdog: CgroupWatchdog,
@@ -1473,8 +1480,8 @@ pub(crate) fn spawn_blocked_bubblewrap(
         std::ffi::OsString::from("--proc"),
         std::ffi::OsString::from("/proc"),
     ];
-    if network_policy == NetworkPolicy::Deny {
-        launch_arguments.push(std::ffi::OsString::from("--unshare-net"));
+    if let Some(option) = network_namespace_option(network_policy) {
+        launch_arguments.push(std::ffi::OsString::from(option));
     }
 
     if !bubblewrap_options
@@ -4101,6 +4108,15 @@ mod tests {
             ),
             Err(CgroupBlockedLaunchError::CallerOwnsUsernsBlockFd)
         ));
+    }
+
+    #[test]
+    fn network_policy_maps_to_one_explicit_namespace_option() {
+        assert_eq!(
+            network_namespace_option(NetworkPolicy::Deny),
+            Some("--unshare-net")
+        );
+        assert_eq!(network_namespace_option(NetworkPolicy::Allow), None);
     }
 
     #[test]
