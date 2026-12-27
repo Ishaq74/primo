@@ -740,16 +740,13 @@ pub(crate) fn spawn_blocked_bubblewrap(
     require_cgroup_kill_control(cgroup_directory)
         .map_err(CgroupBlockedLaunchError::TeardownUnavailable)?;
 
-    let separator = arguments
-        .iter()
-        .position(|argument| argument == std::ffi::OsStr::new("--"))
-        .unwrap_or(arguments.len());
+    // Put the option before every caller argument: Bubblewrap also accepts
+    // command arguments without an explicit "--" separator.
     let mut command = Command::new(executable);
     command
-        .args(&arguments[..separator])
         .arg("--block-fd")
         .arg("0")
-        .args(&arguments[separator..])
+        .args(arguments)
         .stdin(Stdio::piped());
 
     let mut child = command.spawn().map_err(CgroupBlockedLaunchError::Spawn)?;
