@@ -1339,7 +1339,6 @@ pub(crate) fn spawn_blocked_bubblewrap(
     arguments: &[std::ffi::OsString],
     network_policy: NetworkPolicy,
     cgroup_directory: &File,
-    NetworkPolicy::Deny,
 ) -> Result<BlockedBubblewrap, CgroupBlockedLaunchError> {
     if !executable.is_absolute() {
         return Err(CgroupBlockedLaunchError::ExecutableMustBeAbsolute);
