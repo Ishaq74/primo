@@ -181,6 +181,13 @@ impl Workspace {
         &self.root
     }
 
+    /// Open a directory relative to the retained workspace root.
+    ///
+    /// The returned descriptor refers to the opened directory object, not to
+    /// the path spelling used to reach it. Renaming or replacing that path
+    /// later does not retarget this handle. The caller must retain the handle
+    /// for as long as it relies on that identity; this method does not make the
+    /// descriptor inheritable across exec or pass it to a sandbox process.
     #[cfg(unix)]
     pub(crate) fn open_unix_directory_relative(&self, relative: &Path) -> io::Result<File> {
         let mut directory = self.duplicate_root_handle()?;
@@ -1358,6 +1365,36 @@ mod tests {
         assert_eq!(
             workspace.read_to_string(Path::new("src/lib.rs")).unwrap(),
             "inside"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pinned_directory_handle_survives_path_replacement() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("source");
+        let renamed_source = directory.path().join("pinned-source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("marker"), "original").unwrap();
+
+        let workspace = Workspace::open(directory.path()).unwrap();
+        let pinned = workspace
+            .open_unix_directory_relative(Path::new("source"))
+            .unwrap();
+
+        fs::rename(&source, &renamed_source).unwrap();
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("marker"), "replacement").unwrap();
+
+        let mut marker =
+            Workspace::open_unix_child(&pinned, OsStr::new("marker"), false).unwrap();
+        let mut contents = String::new();
+        marker.read_to_string(&mut contents).unwrap();
+
+        assert_eq!(contents, "original");
+        assert_eq!(
+            workspace.read_to_string(Path::new("source/marker")).unwrap(),
+            "replacement"
         );
     }
 
