@@ -1048,9 +1048,9 @@ fn unlinkat_if_same_file(
         ));
     }
 
-    // SAFETY: the name was just opened without following symlinks and matched
-    // the still-open temporary file's identity; unlinkat removes only that
-    // directory entry and never follows a link.
+    // SAFETY: name is a single NUL-terminated component and unlinkat never
+    // follows a symlink. The identity check immediately above narrows the
+    // name-replacement race; it cannot make unlinkat an inode-conditional syscall.
     let result = unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) };
     if result < 0 {
         let error = io::Error::last_os_error();
@@ -1178,6 +1178,29 @@ mod tests {
             .replace_file_if_unchanged(&path, "original", "replacement", None)
             .is_err());
         assert_eq!(fs::read_to_string(&alias).unwrap(), "original");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temporary_cleanup_refuses_to_unlink_a_replaced_entry() {
+        use std::{ffi::CString, os::fd::AsRawFd};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(".primo-fix-temp");
+        let moved = directory.path().join(".primo-fix-moved");
+        fs::write(&path, "original temporary").unwrap();
+        let opened = File::open(&path).unwrap();
+        fs::rename(&path, &moved).unwrap();
+        fs::write(&path, "concurrent replacement").unwrap();
+        let parent = File::open(directory.path()).unwrap();
+        let name = CString::new(".primo-fix-temp").unwrap();
+
+        let error = unlinkat_if_same_file(&parent, &name, &opened).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(fs::read_to_string(path).unwrap(), "concurrent replacement");
+        assert_eq!(fs::read_to_string(moved).unwrap(), "original temporary");
+        assert!(parent.as_raw_fd() >= 0);
     }
 
     #[cfg(unix)]
