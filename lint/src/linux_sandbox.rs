@@ -238,6 +238,72 @@ impl std::error::Error for CgroupDirectoryOpenError {
     }
 }
 
+/// Read-only observation of whether current credentials can open selected
+/// cgroup control files for writing. This does not prove mkdirat or quota writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CgroupWriteAccess {
+    subtree_control: bool,
+    process_membership: bool,
+}
+
+impl CgroupWriteAccess {
+    pub(crate) fn subtree_control(&self) -> bool { self.subtree_control }
+    pub(crate) fn process_membership(&self) -> bool { self.process_membership }
+}
+
+/// Opening controls with O_WRONLY has no effect until bytes are written.
+pub(crate) fn probe_cgroup_write_access(
+    cgroup_directory: &File,
+) -> Result<CgroupWriteAccess, CgroupWriteAccessProbeError> {
+    Ok(CgroupWriteAccess {
+        subtree_control: can_open_control_for_writing(cgroup_directory, "cgroup.subtree_control")?,
+        process_membership: can_open_control_for_writing(cgroup_directory, "cgroup.procs")?,
+    })
+}
+
+fn can_open_control_for_writing(
+    directory: &File,
+    name: &'static str,
+) -> Result<bool, CgroupWriteAccessProbeError> {
+    let path = PathBuf::from(name);
+    let name = std::ffi::CString::new(name).expect("static control names contain no NUL");
+    // SAFETY: the directory descriptor is borrowed and name is NUL-terminated.
+    // O_NOFOLLOW prevents a substituted symlink from redirecting the probe.
+    let descriptor = unsafe {
+        libc::openat(
+            directory.as_raw_fd(), name.as_ptr(),
+            libc::O_WRONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+        )
+    };
+    if descriptor < 0 {
+        let source = io::Error::last_os_error();
+        if source.kind() == io::ErrorKind::PermissionDenied { return Ok(false); }
+        return Err(CgroupWriteAccessProbeError::Io { path, source });
+    }
+    // SAFETY: openat returned a new descriptor, transferred to File exactly once.
+    drop(unsafe { File::from_raw_fd(descriptor) });
+    Ok(true)
+}
+
+#[derive(Debug)]
+pub(crate) enum CgroupWriteAccessProbeError {
+    Io { path: PathBuf, source: io::Error },
+}
+
+impl std::fmt::Display for CgroupWriteAccessProbeError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io { path, source } => write!(formatter, "checking write-open access to {}: {source}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for CgroupWriteAccessProbeError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self { Self::Io { source, .. } => Some(source) }
+    }
+}
+
 /// The subset of policy limits that cgroup v2 can enforce directly with
 /// the controllers required by the current resource-limit plan.
 ///
@@ -585,6 +651,23 @@ mod tests {
             ),
             Err(CgroupDirectoryOpenError::OutsideMount)
         ));
+    }
+
+    #[test]
+    fn write_access_probe_checks_open_permission_without_mutating_controls() {
+        let directory = tempdir().unwrap();
+        let subtree = directory.path().join("cgroup.subtree_control");
+        let processes = directory.path().join("cgroup.procs");
+        fs::write(&subtree, "+memory\n").unwrap();
+        fs::write(&processes, "").unwrap();
+        let before_subtree = fs::read(&subtree).unwrap();
+        let before_processes = fs::read(&processes).unwrap();
+
+        let access = probe_cgroup_write_access(&File::open(directory.path()).unwrap()).unwrap();
+        assert!(access.subtree_control());
+        assert!(access.process_membership());
+        assert_eq!(fs::read(&subtree).unwrap(), before_subtree);
+        assert_eq!(fs::read(&processes).unwrap(), before_processes);
     }
 
     #[test]
