@@ -522,10 +522,10 @@ Le monitor reçoit aussi `PR_SET_PDEATHSIG`, et `--die-with-parent` lie le
 processus sandbox au monitor.
 
 Le backend complet n'utilise toutefois pas encore ce chemin depuis
-`ExecutionBroker`. Il manque la résolution et la vérification de confiance du
-binaire Bubblewrap, le branchement de la sonde `--version` (le parseur et le
-seuil 0.12.0 existent), le test d'intégration avec Bubblewrap réel et un cgroup
-v2 délégué, ainsi que la préparation complète des namespaces, du réseau et de
-l'environnement invité. Tant que ces étapes ne sont pas réalisées, aucune
-capacité sandbox n'est annoncée et `restricted`/`strict` restent
-indisponibles.
+`ExecutionBroker`. Le contrat de confiance du binaire et la sonde `--version`
+sont intégrés au lanceur, mais il manque encore le test d'intégration avec
+Bubblewrap réel et un cgroup v2 délégué, le branchement au cycle de vie des
+limites de ressources, ainsi que la préparation complète des namespaces, du
+réseau et de l'environnement invité. Tant que ces étapes ne sont pas
+réalisées, aucune capacité sandbox n'est annoncée et
+`restricted`/`strict` restent indisponibles.
