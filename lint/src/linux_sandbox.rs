@@ -2647,6 +2647,28 @@ mod tests {
     }
 
     #[test]
+    fn blocked_launcher_keeps_ownership_of_the_barrier_fd_option() {
+        let directory = tempdir().unwrap();
+        let cgroup = File::open(directory.path()).unwrap();
+        let arguments = [
+            std::ffi::OsString::from("--block-fd"),
+            std::ffi::OsString::from("7"),
+            std::ffi::OsString::from("--"),
+            std::ffi::OsString::from("/bin/true"),
+        ];
+
+        assert!(matches!(
+            spawn_blocked_bubblewrap(
+                Path::new("/bin/true"),
+                &MountPlan::default(),
+                &arguments,
+                &cgroup,
+            ),
+            Err(CgroupBlockedLaunchError::CallerOwnsBlockFd)
+        ));
+    }
+
+    #[test]
     fn blocked_launcher_rejects_caller_supplied_bind_fd_options() {
         let directory = tempdir().unwrap();
         let cgroup = File::open(directory.path()).unwrap();
