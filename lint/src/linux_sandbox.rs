@@ -28,6 +28,7 @@ use std::{
 const REQUIRED_CONTROLLERS: [&str; 2] = ["memory", "pids"];
 const MAX_CGROUP_CONTROL_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PROC_METADATA_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_BUBBLEWRAP_INFO_BYTES: usize = 4096;
 
 /// Bubblewrap release version parsed from its bounded --version output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -2229,6 +2230,60 @@ fn mount_options_match_access(options: &str, access: MountAccess) -> bool {
         MountAccess::ReadOnly => is_read_only && !is_read_write,
         MountAccess::ReadWrite => is_read_write && !is_read_only,
     }
+}
+
+fn set_descriptor_close_on_exec(descriptor: RawFd) -> Result<(), CgroupBlockedLaunchError> {
+    if descriptor <= libc::STDERR_FILENO {
+        return Err(CgroupBlockedLaunchError::InheritedDescriptorReserved(
+            descriptor,
+        ));
+    }
+    // SAFETY: descriptor is borrowed from a live UnixStream.
+    let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
+    if flags < 0 {
+        return Err(CgroupBlockedLaunchError::InvalidInheritedDescriptor {
+            descriptor,
+            source: io::Error::last_os_error(),
+        });
+    }
+    if flags & libc::FD_CLOEXEC == 0
+        // SAFETY: descriptor remains owned by the caller.
+        && unsafe { libc::fcntl(descriptor, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0
+    {
+        return Err(CgroupBlockedLaunchError::InvalidInheritedDescriptor {
+            descriptor,
+            source: io::Error::last_os_error(),
+        });
+    }
+    Ok(())
+}
+
+fn read_bubblewrap_child_pid(
+    info_reader: &mut std::os::unix::net::UnixStream,
+    monitor_pid: u32,
+) -> Result<u32, CgroupBlockedLaunchError> {
+    info_reader
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(CgroupBlockedLaunchError::BootstrapPipe)?;
+
+    let mut info = Vec::new();
+    (&mut *info_reader)
+        .take((MAX_BUBBLEWRAP_INFO_BYTES + 1) as u64)
+        .read_to_end(&mut info)
+        .map_err(CgroupBlockedLaunchError::BootstrapInfo)?;
+    if info.len() > MAX_BUBBLEWRAP_INFO_BYTES {
+        return Err(CgroupBlockedLaunchError::BubblewrapInfoTooLarge);
+    }
+
+    let value: serde_json::Value = serde_json::from_slice(&info)
+        .map_err(|_| CgroupBlockedLaunchError::InvalidBubblewrapInfo)?;
+    let child_pid = value
+        .get("child-pid")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|pid| u32::try_from(pid).ok())
+        .filter(|pid| *pid != 0 && *pid != monitor_pid)
+        .ok_or(CgroupBlockedLaunchError::InvalidBubblewrapInfo)?;
+    Ok(child_pid)
 }
 
 fn parse_proc_syscall_number(value: &str) -> Option<u64> {
