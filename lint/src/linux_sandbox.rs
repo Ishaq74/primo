@@ -3705,6 +3705,39 @@ mod tests {
             Err(CgroupBlockedLaunchError::MissingUserNamespace)
         ));
 
+        let missing_pidns = [
+            std::ffi::OsString::from("--unshare-user"),
+            std::ffi::OsString::from("--"),
+            std::ffi::OsString::from("/bin/true"),
+        ];
+        assert!(matches!(
+            spawn_blocked_bubblewrap(
+                Path::new("/bin/true"),
+                &MountPlan::default(),
+                &missing_pidns,
+                &cgroup,
+            ),
+            Err(CgroupBlockedLaunchError::MissingPidNamespace)
+        ));
+
+        let caller_proc = [
+            std::ffi::OsString::from("--unshare-user"),
+            std::ffi::OsString::from("--unshare-pid"),
+            std::ffi::OsString::from("--proc"),
+            std::ffi::OsString::from("/proc"),
+            std::ffi::OsString::from("--"),
+            std::ffi::OsString::from("/bin/true"),
+        ];
+        assert!(matches!(
+            spawn_blocked_bubblewrap(
+                Path::new("/bin/true"),
+                &MountPlan::default(),
+                &caller_proc,
+                &cgroup,
+            ),
+            Err(CgroupBlockedLaunchError::CallerOwnsProcMount)
+        ));
+
         let caller_info_fd = [
             std::ffi::OsString::from("--unshare-user"),
             std::ffi::OsString::from("--unshare-pid"),
