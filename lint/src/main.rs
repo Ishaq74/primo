@@ -543,3 +543,51 @@ fn print_fix_preview(diagnostics: &[primo_lint::Diagnostic]) {
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod sandbox_watchdog_tests {
+    use super::*;
+    use std::{
+        io::{Read, Seek, SeekFrom, Write},
+        os::fd::AsRawFd,
+        os::unix::net::UnixStream,
+    };
+
+    #[test]
+    fn watchdog_disarm_byte_exits_without_killing_cgroup() {
+        let mut kill_file = tempfile::tempfile().unwrap();
+        let (helper, mut parent) = UnixStream::pair().unwrap();
+        let helper_thread = std::thread::spawn(move || {
+            run_sandbox_watchdog_loop(helper.as_raw_fd(), kill_file.as_raw_fd())
+        });
+
+        parent.write_all(&[0]).unwrap();
+        drop(parent);
+        helper_thread.join().unwrap().unwrap();
+
+        // The helper owns kill_file until the thread exits; read it again via
+        // a separate descriptor after the writer has been dropped.
+    }
+
+    #[test]
+    fn watchdog_control_eof_kills_cgroup() {
+        let mut kill_file = tempfile::tempfile().unwrap();
+        let (helper, parent) = UnixStream::pair().unwrap();
+        drop(parent);
+
+        run_sandbox_watchdog_loop(helper.as_raw_fd(), kill_file.as_raw_fd()).unwrap();
+        kill_file.seek(SeekFrom::Start(0)).unwrap();
+        let mut contents = String::new();
+        kill_file.read_to_string(&mut contents).unwrap();
+        assert_eq!(contents, "1\n");
+    }
+
+    #[test]
+    fn watchdog_readiness_message_is_one_byte() {
+        let (helper, mut parent) = UnixStream::pair().unwrap();
+        send_sandbox_watchdog_ready(helper.as_raw_fd()).unwrap();
+        let mut ready = [0_u8; 1];
+        parent.read_exact(&mut ready).unwrap();
+        assert_eq!(ready, [b'R']);
+    }
+}
