@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const REQUIRED_CONTROLLERS: [&str; 3] = ["cpu", "memory", "pids"];
+const REQUIRED_CONTROLLERS: [&str; 2] = ["memory", "pids"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CgroupV2Probe {
@@ -119,7 +119,7 @@ pub(crate) fn probe_cgroup_v2(proc_root: &Path) -> Result<CgroupV2Probe, CgroupP
 }
 
 /// The subset of policy limits that cgroup v2 can enforce directly with
-/// the controllers required by the current probe.
+/// the controllers required by the current resource-limit plan.
 ///
 /// Wall time belongs to the process supervisor, output to bounded pipe
 /// readers, and aggregate disk usage to a size-limited writable filesystem.
@@ -308,6 +308,17 @@ mod tests {
             probe.current_cgroup(),
             mount.join("user.slice/session-1")
         );
+    }
+
+    #[test]
+    fn requires_only_controllers_used_by_the_resource_limit_plan() {
+        let (_temp, proc_root, mount) = fixture();
+        fs::write(mount.join("cgroup.controllers"), "memory pids cpu\n").unwrap();
+        fs::write(mount.join("cgroup.subtree_control"), "+memory +pids\n").unwrap();
+
+        let probe = probe_cgroup_v2(&proc_root).unwrap();
+        assert!(probe.required_controllers_enabled_for_children());
+        assert!(!probe.enabled_for_children().contains("cpu"));
     }
 
     #[test]
