@@ -1004,6 +1004,8 @@ pub(crate) fn spawn_blocked_bubblewrap(
         return Err(CgroupBlockedLaunchError::CallerOwnsMounts);
     }
 
+    ensure_mount_sources_have_no_submounts(mount_plan)?;
+
     let (mut mount_arguments, inherited_directories) = mount_plan.bubblewrap_arguments();
     mount_arguments.extend_from_slice(arguments);
 
@@ -1374,6 +1376,11 @@ pub(crate) enum CgroupBlockedLaunchError {
     CallerOwnsBlockFd,
     CallerOwnsBindFd,
     CallerOwnsMounts,
+    MountInfoProbe(CgroupProbeError),
+    NestedSourceMounts {
+        source: PathBuf,
+        mount_points: Vec<PathBuf>,
+    },
     TeardownUnavailable(CgroupKillError),
     InheritedDescriptorReserved(RawFd),
     InheritedDescriptorNotDirectory(RawFd),
@@ -1393,6 +1400,13 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
             Self::CallerOwnsBlockFd => formatter.write_str("caller must not supply --block-fd; the launcher owns it"),
             Self::CallerOwnsBindFd => formatter.write_str("bind-fd options must be generated from the pinned mount plan"),
             Self::CallerOwnsMounts => formatter.write_str("host source mounts must be generated from the pinned mount plan"),
+            Self::MountInfoProbe(source) => write!(formatter, "checking source mount topology: {source}"),
+            Self::NestedSourceMounts { source, mount_points } => write!(
+                formatter,
+                "source {} contains nested mount points: {}",
+                source.display(),
+                mount_points.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ")
+            ),
             Self::TeardownUnavailable(source) => write!(formatter, "safe cgroup teardown is unavailable: {source}"),
             Self::InheritedDescriptorReserved(descriptor) => write!(formatter, "inherited directory descriptor {descriptor} overlaps standard I/O"),
             Self::InheritedDescriptorNotDirectory(descriptor) => write!(formatter, "inherited descriptor {descriptor} does not refer to a directory"),
@@ -1409,6 +1423,7 @@ impl std::error::Error for CgroupBlockedLaunchError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::InvalidInheritedDescriptor { source, .. } => Some(source),
+            Self::MountInfoProbe(source) => Some(source),
             Self::Spawn(source) | Self::Release(source) => Some(source),
             Self::Placement(source) => Some(source),
             Self::TeardownUnavailable(source) => Some(source),
@@ -2020,6 +2035,54 @@ fn find_unified_cgroup(contents: &str) -> Option<PathBuf> {
             _ => None,
         }
     })
+}
+
+fn find_nested_mount_points(
+    contents: &str,
+    source: &Path,
+) -> Result<Vec<PathBuf>, CgroupProbeError> {
+    if !is_normalized_absolute_path(source) {
+        return Err(CgroupProbeError::InvalidMountInfo);
+    }
+
+    let mut nested = Vec::new();
+    for line in contents.lines() {
+        let (before_separator, _) = line
+            .split_once(" - ")
+            .ok_or(CgroupProbeError::InvalidMountInfo)?;
+        let fields: Vec<_> = before_separator.split_whitespace().collect();
+        if fields.len() < 5 {
+            return Err(CgroupProbeError::InvalidMountInfo);
+        }
+
+        let mount_point = PathBuf::from(unescape_mount_field(fields[4]));
+        if !is_normalized_absolute_path(&mount_point) {
+            return Err(CgroupProbeError::InvalidMountInfo);
+        }
+        if mount_point != source && mount_point.starts_with(source) {
+            nested.push(mount_point);
+        }
+    }
+
+    Ok(nested)
+}
+
+fn ensure_mount_sources_have_no_submounts(
+    mount_plan: &MountPlan,
+) -> Result<(), CgroupBlockedLaunchError> {
+    let mountinfo = read_to_string(Path::new("/proc/self/mountinfo"))
+        .map_err(CgroupBlockedLaunchError::MountInfoProbe)?;
+    for mount in mount_plan.mounts() {
+        let nested = find_nested_mount_points(&mountinfo, mount.source())
+            .map_err(CgroupBlockedLaunchError::MountInfoProbe)?;
+        if !nested.is_empty() {
+            return Err(CgroupBlockedLaunchError::NestedSourceMounts {
+                source: mount.source().to_path_buf(),
+                mount_points: nested,
+            });
+        }
+    }
+    Ok(())
 }
 
 fn find_cgroup2_mount(contents: &str) -> Result<Option<(PathBuf, PathBuf)>, CgroupProbeError> {
