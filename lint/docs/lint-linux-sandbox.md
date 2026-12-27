@@ -386,6 +386,18 @@ version antérieure à 0.12.0. Les versions préliminaires et les sorties mal
 formées sont rejetées. Le lancement effectif de cette sonde et la vérification
 de confiance du binaire ne sont pas encore reliés au backend.
 
+Bubblewrap applique ses bind mounts de répertoires de manière récursive
+(`BIND_RECURSIVE` dans `setup_op_bind_mount_fd`). Les sous-montages présents
+sous une source seraient donc eux aussi visibles dans le sandbox, même si le
+handle racine est correctement épinglé. Avant le spawn, le lanceur lit
+`/proc/self/mountinfo` avec la limite de taille existante et refuse tout
+point de montage strictement descendant d'une source du plan. Le point de
+montage égal à la racine source est permis. Une sortie mountinfo vide,
+malformée ou trop grande entraîne un refus, jamais un fallback permissif.
+
+Référence amont : https://github.com/containers/bubblewrap/blob/main/bubblewrap.c
+(le helper `setup_op_bind_mount_fd` active `BIND_RECURSIVE`).
+
 Le contrat de transmission est le suivant :
 
 1. Le workspace ouvre chaque source autorisée relativement à son handle racine,
