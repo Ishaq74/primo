@@ -451,10 +451,11 @@ remplacé, l'héritage du FD dans l'enfant, la conservation de `CLOEXEC` dans
 le parent, et le refus des fichiers ordinaires ou des handles non-`CLOEXEC`.
 Ils testent les primitives et leur composition, pas encore un montage réel.
 
-Le pont entre `MountPlan::bubblewrap_arguments` et
-`spawn_blocked_bubblewrap` est maintenant disponible : l'appelant transmet
-les arguments et la liste de références retournés ensemble. Le backend complet
-n'utilise toutefois pas encore ce chemin depuis `ExecutionBroker`. Il manque
+Le pont entre `MountPlan` et `spawn_blocked_bubblewrap` est maintenant
+encapsulé : le lanceur reçoit directement le plan et génère lui-même les
+arguments bind-fd ainsi que la liste des handles à hériter. Il refuse les
+options bind-fd fournies séparément par l'appelant. Le backend complet n'utilise
+toutefois pas encore ce chemin depuis `ExecutionBroker`. Il manque
 la vérification effective de l'identité/version de Bubblewrap, le test
 d'intégration avec Bubblewrap 0.12+ et un cgroup v2 délégué, ainsi que la
 préparation complète des namespaces, du réseau et de l'environnement invité.
