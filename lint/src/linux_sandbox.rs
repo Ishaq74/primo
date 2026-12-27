@@ -3707,6 +3707,7 @@ mod tests {
 
         let caller_info_fd = [
             std::ffi::OsString::from("--unshare-user"),
+            std::ffi::OsString::from("--unshare-pid"),
             std::ffi::OsString::from("--info-fd=9"),
             std::ffi::OsString::from("--"),
             std::ffi::OsString::from("/bin/true"),
@@ -3723,6 +3724,7 @@ mod tests {
 
         let caller_userns_fd = [
             std::ffi::OsString::from("--unshare-user"),
+            std::ffi::OsString::from("--unshare-pid"),
             std::ffi::OsString::from("--userns-block-fd"),
             std::ffi::OsString::from("9"),
             std::ffi::OsString::from("--"),
@@ -3745,6 +3747,7 @@ mod tests {
         let cgroup = File::open(directory.path()).unwrap();
         let arguments = [
             std::ffi::OsString::from("--unshare-user"),
+            std::ffi::OsString::from("--unshare-pid"),
             std::ffi::OsString::from("--block-fd"),
             std::ffi::OsString::from("7"),
             std::ffi::OsString::from("--"),
@@ -3771,6 +3774,7 @@ mod tests {
         for arguments in [
             vec![
                 std::ffi::OsString::from("--unshare-user"),
+            std::ffi::OsString::from("--unshare-pid"),
                 std::ffi::OsString::from("--bind-fd"),
                 std::ffi::OsString::from("9"),
                 std::ffi::OsString::from("/workspace"),
@@ -3779,6 +3783,7 @@ mod tests {
             ],
             vec![
                 std::ffi::OsString::from("--unshare-user"),
+            std::ffi::OsString::from("--unshare-pid"),
                 std::ffi::OsString::from("--ro-bind-fd=9"),
                 std::ffi::OsString::from("--"),
                 std::ffi::OsString::from("/bin/true"),
@@ -3805,6 +3810,7 @@ mod tests {
         for option in ["--bind", "--ro-bind", "--dev-bind", "--ro-dev-bind", "--file"] {
             let arguments = vec![
                 std::ffi::OsString::from("--unshare-user"),
+            std::ffi::OsString::from("--unshare-pid"),
                 std::ffi::OsString::from(option),
                 std::ffi::OsString::from("--"),
                 std::ffi::OsString::from("/bin/true"),
@@ -3827,6 +3833,7 @@ mod tests {
         let cgroup = File::open(directory.path()).unwrap();
         let arguments = [
             std::ffi::OsString::from("--unshare-user"),
+            std::ffi::OsString::from("--unshare-pid"),
             std::ffi::OsString::from("--"),
             std::ffi::OsString::from("/bin/true"),
             std::ffi::OsString::from("--bind"),
@@ -3867,6 +3874,7 @@ mod tests {
             &MountPlan::default(),
             &[
                 std::ffi::OsString::from("--unshare-user"),
+            std::ffi::OsString::from("--unshare-pid"),
                 std::ffi::OsString::from("--"),
                 std::ffi::OsString::from("true"),
             ],
