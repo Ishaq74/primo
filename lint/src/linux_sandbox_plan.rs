@@ -341,9 +341,16 @@ mod tests {
         fs::create_dir(&source).unwrap();
         fs::write(source.join("marker"), "original").unwrap();
 
+        let writable_source = tempfile::tempdir().unwrap();
         let mut plan = MountPlan::default();
         plan.add(&source, Path::new("/workspace"), MountAccess::ReadOnly)
             .unwrap();
+        plan.add(
+            writable_source.path(),
+            Path::new("/z-output"),
+            MountAccess::ReadWrite,
+        )
+        .unwrap();
 
         fs::rename(&source, &renamed_source).unwrap();
         fs::create_dir(&source).unwrap();
@@ -364,12 +371,19 @@ mod tests {
         );
 
         let (arguments, handles) = plan.bubblewrap_arguments();
+        assert_eq!(handles.len(), 2);
         assert_eq!(arguments[0], OsString::from("--ro-bind-fd"));
         assert_eq!(
             arguments[1],
             OsString::from(handles[0].as_raw_fd().to_string())
         );
         assert_eq!(arguments[2], OsString::from("/workspace"));
+        assert_eq!(arguments[3], OsString::from("--bind-fd"));
+        assert_eq!(
+            arguments[4],
+            OsString::from(handles[1].as_raw_fd().to_string())
+        );
+        assert_eq!(arguments[5], OsString::from("/z-output"));
     }
 
     #[test]
