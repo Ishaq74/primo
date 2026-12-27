@@ -670,13 +670,24 @@ impl std::error::Error for CgroupKillError {
     }
 }
 
-/// Move a trusted, still-blocked launcher into its configured cgroup.
+/// Move the trusted broker process into a management child cgroup.
 ///
-/// The caller must keep the launch barrier closed until this function succeeds.
-/// For Bubblewrap, the intended protocol is --block-fd 0 with stdin kept open:
-/// Bubblewrap must not be allowed to continue to its fork/exec before placement
-/// and read-back have succeeded. This helper cannot itself prove that precondition.
-pub(crate) fn place_blocked_process_in_cgroup(
+/// This can empty a delegated parent before domain controllers are enabled,
+/// but activation must still refuse if any other process remains in that parent.
+pub(crate) fn move_current_process_to_cgroup(
+    cgroup_directory: &File,
+) -> Result<(), CgroupProcessPlacementError> {
+    let process_id = unsafe { libc::getpid() } as u32;
+    move_process_to_cgroup(cgroup_directory, process_id)
+}
+
+/// Move one process into its configured cgroup and verify membership.
+///
+/// If this is an untrusted launcher, the caller must keep its exec barrier
+/// closed until this function succeeds. For Bubblewrap, use --block-fd 0 with
+/// stdin kept open until placement and read-back have succeeded. This helper
+/// cannot itself prove that the target process is blocked.
+pub(crate) fn move_process_to_cgroup(
     cgroup_directory: &File,
     process_id: u32,
 ) -> Result<(), CgroupProcessPlacementError> {
@@ -1640,7 +1651,7 @@ mod tests {
     fn process_placement_rejects_zero_pid_before_touching_cgroupfs() {
         let directory = tempdir().unwrap();
         assert!(matches!(
-            place_blocked_process_in_cgroup(&File::open(directory.path()).unwrap(), 0),
+            move_process_to_cgroup(&File::open(directory.path()).unwrap(), 0),
             Err(CgroupProcessPlacementError::InvalidProcessId)
         ));
     }
