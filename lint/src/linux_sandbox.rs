@@ -9,7 +9,7 @@ use std::{
     collections::BTreeSet,
     fs,
     io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 const REQUIRED_CONTROLLERS: [&str; 2] = ["memory", "pids"];
@@ -55,6 +55,7 @@ pub(crate) enum CgroupProbeError {
     CgroupV2MountNotFound,
     UnifiedCgroupEntryNotFound,
     CgroupPathOutsideMount,
+    InvalidCgroupPath,
     InvalidMountInfo,
 }
 
@@ -70,6 +71,9 @@ impl std::fmt::Display for CgroupProbeError {
             }
             Self::CgroupPathOutsideMount => {
                 formatter.write_str("the process cgroup path is outside the cgroup2 mount root")
+            }
+            Self::InvalidCgroupPath => {
+                formatter.write_str("the process cgroup path is not a normalized absolute path")
             }
             Self::InvalidMountInfo => formatter.write_str("invalid cgroup2 mountinfo entry"),
         }
@@ -92,15 +96,26 @@ pub(crate) fn probe_cgroup_v2(proc_root: &Path) -> Result<CgroupV2Probe, CgroupP
     let mountinfo = read_to_string(&mountinfo_path)?;
     let (mount_root, mount_point) =
         find_cgroup2_mount(&mountinfo)?.ok_or(CgroupProbeError::CgroupV2MountNotFound)?;
+    if !is_normalized_absolute_path(&mount_root)
+        || !is_normalized_absolute_path(&mount_point)
+    {
+        return Err(CgroupProbeError::InvalidMountInfo);
+    }
 
     let cgroup_path_file = proc_root.join("self/cgroup");
     let cgroup_text = read_to_string(&cgroup_path_file)?;
     let cgroup_path =
         find_unified_cgroup(&cgroup_text).ok_or(CgroupProbeError::UnifiedCgroupEntryNotFound)?;
+    if !is_normalized_absolute_path(&cgroup_path) {
+        return Err(CgroupProbeError::InvalidCgroupPath);
+    }
     let relative_path = cgroup_path
         .strip_prefix(&mount_root)
         .map_err(|_| CgroupProbeError::CgroupPathOutsideMount)?;
     let current_cgroup = mount_point.join(relative_path);
+    if !current_cgroup.starts_with(&mount_point) {
+        return Err(CgroupProbeError::CgroupPathOutsideMount);
+    }
 
     let controllers_path = current_cgroup.join("cgroup.controllers");
     let subtree_path = current_cgroup.join("cgroup.subtree_control");
@@ -216,6 +231,16 @@ fn read_words(path: &Path) -> Result<BTreeSet<String>, CgroupProbeError> {
         .collect())
 }
 
+/// Accept only absolute paths whose components cannot escape their root.
+fn is_normalized_absolute_path(path: &Path) -> bool {
+    let mut components = path.components();
+    if !matches!(components.next(), Some(Component::RootDir)) {
+        return false;
+    }
+
+    components.all(|component| matches!(component, Component::Normal(_)))
+}
+
 fn find_unified_cgroup(contents: &str) -> Option<PathBuf> {
     contents.lines().find_map(|line| {
         let mut fields = line.splitn(3, ':');
@@ -329,6 +354,32 @@ mod tests {
         let probe = probe_cgroup_v2(&proc_root).unwrap();
         assert!(probe.available_controllers().contains("memory"));
         assert!(!probe.required_controllers_enabled_for_children());
+    }
+
+    #[test]
+    fn rejects_parent_components_in_the_process_cgroup_path() {
+        let (_temp, proc_root, _mount) = fixture();
+        fs::write(proc_root.join("self/cgroup"), "0::/../outside\n").unwrap();
+
+        assert!(matches!(
+            probe_cgroup_v2(&proc_root),
+            Err(CgroupProbeError::InvalidCgroupPath)
+        ));
+    }
+
+    #[test]
+    fn rejects_parent_components_in_the_cgroup_mount_point() {
+        let (_temp, proc_root, _mount) = fixture();
+        fs::write(
+            proc_root.join("self/mountinfo"),
+            "29 23 0:26 / /sys/fs/cgroup/../escape rw - cgroup2 cgroup rw\n",
+        )
+        .unwrap();
+
+        assert!(matches!(
+            probe_cgroup_v2(&proc_root),
+            Err(CgroupProbeError::InvalidMountInfo)
+        ));
     }
 
     #[test]
