@@ -999,15 +999,24 @@ fn cleanup_prepared_fixes(files: &[PreparedFix]) -> Vec<String> {
             )),
         }
         match fs::read_dir(&file.backup_directory) {
-            Ok(mut entries) if entries.next().is_none() => {
-                if let Err(error) = fs::remove_dir(&file.backup_directory) {
-                    failures.push(format!(
-                        "cannot remove empty backup directory {}: {error}",
-                        file.backup_directory.display()
-                    ));
+            Ok(mut entries) => match entries.next() {
+                None => {
+                    if let Err(error) = fs::remove_dir(&file.backup_directory) {
+                        failures.push(format!(
+                            "cannot remove empty backup directory {}: {error}",
+                            file.backup_directory.display()
+                        ));
+                    }
                 }
-            }
-            Ok(_) => {}
+                Some(Ok(_)) => {
+                    // Preserve non-empty directories: they may hold the only
+                    // remaining copy of an original file.
+                }
+                Some(Err(error)) => failures.push(format!(
+                    "cannot inspect entries in backup directory {}: {error}",
+                    file.backup_directory.display()
+                )),
+            },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => failures.push(format!(
                 "cannot inspect backup directory {}: {error}",
@@ -1471,6 +1480,29 @@ mod fix_transaction_tests {
             .any(|failure| failure.contains(&temporary_path.display().to_string())));
         assert!(!backup_directory.exists());
         fs::remove_dir(&temporary_path).unwrap();
+    }
+
+    #[test]
+    fn cleanup_preserves_non_empty_backup_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let backup_directory = directory.path().join("backup");
+        fs::create_dir(&backup_directory).unwrap();
+        let backup_path = backup_directory.join("original.md");
+        fs::write(&backup_path, "recoverable original").unwrap();
+        let prepared = [PreparedFix {
+            path: directory.path().join("source.md"),
+            temporary_path: directory.path().join("missing-temporary"),
+            backup_directory: backup_directory.clone(),
+            backup_path: backup_path.clone(),
+            original_content: "recoverable original".to_owned(),
+            replacement_content: "replacement".to_owned(),
+            original_backed_up: true,
+            replacement_installed: false,
+        }];
+
+        assert!(cleanup_prepared_fixes(&prepared).is_empty());
+        assert_eq!(fs::read_to_string(&backup_path).unwrap(), "recoverable original");
+        assert!(backup_directory.exists());
     }
 
     #[test]
