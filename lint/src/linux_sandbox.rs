@@ -12,6 +12,7 @@ use std::{
     io::{self, Read},
     os::fd::{AsRawFd, FromRawFd},
     path::{Component, Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 const REQUIRED_CONTROLLERS: [&str; 2] = ["memory", "pids"];
@@ -519,6 +520,151 @@ impl std::error::Error for CgroupControllerActivationError {
         match self {
             Self::Readiness(source) => Some(source),
             Self::Io { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
+/// Kill every process in a cgroup subtree and wait until the kernel reports it empty.
+ ///
+ /// This requires the cgroup v2 cgroup.kill control (Linux kernels that expose
+ /// it). If it is unavailable, this helper refuses to claim process-tree
+ /// teardown; no weaker PID enumeration fallback is attempted here.
+pub(crate) fn kill_cgroup_processes_and_wait(
+    cgroup_directory: &File,
+    timeout: Duration,
+) -> Result<(), CgroupKillError> {
+    if timeout.is_zero() {
+        return Err(CgroupKillError::InvalidTimeout);
+    }
+
+    let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: fstatfs initializes the structure on success.
+    if unsafe { libc::fstatfs(cgroup_directory.as_raw_fd(), filesystem.as_mut_ptr()) } != 0 {
+        return Err(CgroupKillError::Io {
+            path: PathBuf::from("."),
+            source: io::Error::last_os_error(),
+        });
+    }
+    // SAFETY: fstatfs succeeded and initialized the structure.
+    let filesystem = unsafe { filesystem.assume_init() };
+    const CGROUP2_SUPER_MAGIC: libc::c_long = 0x6367_7270;
+    if filesystem.f_type as libc::c_long != CGROUP2_SUPER_MAGIC {
+        return Err(CgroupKillError::NotCgroup2);
+    }
+
+    let path = PathBuf::from("cgroup.kill");
+    let control = std::ffi::CString::new("cgroup.kill")
+        .expect("static control name contains no NUL");
+    // SAFETY: directory is borrowed and the fixed control name is NUL-terminated.
+    // O_NOFOLLOW prevents a symlink from redirecting the kill control.
+    let descriptor = unsafe {
+        libc::openat(
+            cgroup_directory.as_raw_fd(),
+            control.as_ptr(),
+            libc::O_WRONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+        )
+    };
+    if descriptor < 0 {
+        let source = io::Error::last_os_error();
+        if source.kind() == io::ErrorKind::NotFound {
+            return Err(CgroupKillError::Unsupported);
+        }
+        return Err(CgroupKillError::Io { path, source });
+    }
+    // SAFETY: openat returned a new descriptor, transferred exactly once.
+    let file = unsafe { File::from_raw_fd(descriptor) };
+    let command = b"1\n";
+    loop {
+        // SAFETY: command remains alive and readable for the duration of write.
+        let written = unsafe {
+            libc::write(file.as_raw_fd(), command.as_ptr().cast(), command.len())
+        };
+        if written < 0 {
+            let source = io::Error::last_os_error();
+            if source.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(CgroupKillError::Io { path, source });
+        }
+        if written as usize != command.len() {
+            return Err(CgroupKillError::Io {
+                path,
+                source: io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "cgroup.kill accepted only a partial command",
+                ),
+            });
+        }
+        break;
+    }
+
+    let started = Instant::now();
+    loop {
+        let events = read_control_text(cgroup_directory, "cgroup.events")
+            .map_err(CgroupKillError::Readback)?;
+        if !parse_cgroup_populated(&events)? {
+            return Ok(());
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= timeout {
+            return Err(CgroupKillError::TimedOut);
+        }
+        std::thread::sleep(Duration::from_millis(10).min(timeout - elapsed));
+    }
+}
+
+fn parse_cgroup_populated(events: &str) -> Result<bool, CgroupKillError> {
+    let mut populated = None;
+    for line in events.lines() {
+        let mut fields = line.split_whitespace();
+        if fields.next() != Some("populated") {
+            continue;
+        }
+        let value = match (fields.next(), fields.next()) {
+            (Some("0"), None) => false,
+            (Some("1"), None) => true,
+            _ => return Err(CgroupKillError::InvalidEvents(line.to_owned())),
+        };
+        if populated.replace(value).is_some() {
+            return Err(CgroupKillError::InvalidEvents(line.to_owned()));
+        }
+    }
+    populated.ok_or_else(|| CgroupKillError::InvalidEvents(events.to_owned()))
+}
+
+#[derive(Debug)]
+pub(crate) enum CgroupKillError {
+    NotCgroup2,
+    Unsupported,
+    InvalidTimeout,
+    Io { path: PathBuf, source: io::Error },
+    Readback(CgroupControllerReadinessError),
+    InvalidEvents(String),
+    TimedOut,
+}
+
+impl std::fmt::Display for CgroupKillError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotCgroup2 => formatter.write_str("kill target is not on cgroup v2"),
+            Self::Unsupported => formatter.write_str("cgroup.kill is not available"),
+            Self::InvalidTimeout => formatter.write_str("cgroup kill timeout must be non-zero"),
+            Self::Io { path, source } => {
+                write!(formatter, "killing cgroup via {}: {source}", path.display())
+            }
+            Self::Readback(source) => write!(formatter, "waiting for cgroup teardown: {source}"),
+            Self::InvalidEvents(value) => write!(formatter, "invalid cgroup.events contents {value:?}"),
+            Self::TimedOut => formatter.write_str("cgroup remained populated after kill timeout"),
+        }
+    }
+}
+
+impl std::error::Error for CgroupKillError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            Self::Readback(source) => Some(source),
             _ => None,
         }
     }
@@ -1497,5 +1643,37 @@ mod tests {
             place_blocked_process_in_cgroup(&File::open(directory.path()).unwrap(), 0),
             Err(CgroupProcessPlacementError::InvalidProcessId)
         ));
+    }
+
+    #[test]
+    fn cgroup_populated_parser_requires_one_valid_state() {
+        assert!(!parse_cgroup_populated("populated 0\\nfrozen 0\\n").unwrap());
+        assert!(parse_cgroup_populated("populated 1\\nfrozen 0\\n").unwrap());
+        assert!(matches!(
+            parse_cgroup_populated("frozen 0\\n"),
+            Err(CgroupKillError::InvalidEvents(_))
+        ));
+        assert!(matches!(
+            parse_cgroup_populated("populated 0\\npopulated 1\\n"),
+            Err(CgroupKillError::InvalidEvents(_))
+        ));
+        assert!(matches!(
+            parse_cgroup_populated("populated maybe\\n"),
+            Err(CgroupKillError::InvalidEvents(_))
+        ));
+    }
+
+    #[test]
+    fn cgroup_kill_refuses_non_cgroup_filesystem_before_writing() {
+        let directory = tempdir().unwrap();
+        fs::write(directory.path().join("cgroup.kill"), "sentinel").unwrap();
+        assert!(matches!(
+            kill_cgroup_processes_and_wait(&File::open(directory.path()).unwrap(), Duration::from_millis(10)),
+            Err(CgroupKillError::NotCgroup2)
+        ));
+        assert_eq!(
+            fs::read_to_string(directory.path().join("cgroup.kill")).unwrap(),
+            "sentinel"
+        );
     }
 }
