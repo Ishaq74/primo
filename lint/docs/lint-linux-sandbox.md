@@ -508,14 +508,15 @@ aucun montage du plan ni aucune option caller ne peut la remplacer. Les
 arguments de Cargo après le séparateur ne sont pas interprétés comme des
 options Bubblewrap.
 
-Le lancement utilise deux barrières distinctes. `--info-fd` récupère le PID
-du processus sandbox et `--userns-block-fd` retient le monitor avant qu'il
-libère ce processus pour le setup. Le répertoire fourni doit être un cgroup v2 de type `domain`, vide,
+Le répertoire fourni doit être un cgroup v2 de type `domain`, vide,
 sans contrôleurs activés pour des enfants et sans sous-cgroup : le lanceur
-refuse toute autre configuration avant le spawn. Le parent déplace alors
-**les deux PID** (monitor et sandbox) dans ce cgroup et vérifie leur
-appartenance avant de libérer cette première barrière. Ensuite, `--block-fd 0` retient le processus
-sandbox après le setup des montages et avant l'exécution de la commande. Le
+refuse toute autre configuration avant le spawn. Un hook `pre_exec` écrit le
+PID du broker enfant dans `cgroup.procs` avant l'exec de Bubblewrap ; le
+monitor est donc dans le cgroup dès son premier code, et le processus sandbox
+hérite de cette appartenance au fork. `--info-fd` fournit ensuite le PID du
+processus sandbox ; le parent vérifie l'appartenance des deux PID sans les
+déplacer après coup. Enfin, `--block-fd 0` retient le processus sandbox après
+le setup des montages et avant l'exécution de la commande. Le
 parent attend de constater dans `/proc/PID/syscall` le `read(0, ...)` de cette
 barrière ; il vérifie alors `/proc/PID/mountinfo`, les destinations sous
 `/proc/PID/root`, l'identité device/inode et les options ro/rw. Toute
