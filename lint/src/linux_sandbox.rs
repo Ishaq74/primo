@@ -799,7 +799,6 @@ fn validate_inherited_directories(
     directories: &[File],
 ) -> Result<Vec<RawFd>, CgroupBlockedLaunchError> {
     let mut descriptors = Vec::with_capacity(directories.len());
-    let mut seen = BTreeSet::new();
 
     for directory in directories {
         let descriptor = directory.as_raw_fd();
@@ -808,12 +807,6 @@ fn validate_inherited_directories(
                 descriptor,
             ));
         }
-        if !seen.insert(descriptor) {
-            return Err(CgroupBlockedLaunchError::DuplicateInheritedDescriptor(
-                descriptor,
-            ));
-        }
-
         let metadata = directory.metadata().map_err(|source| {
             CgroupBlockedLaunchError::InvalidInheritedDescriptor { descriptor, source }
         })?;
@@ -1231,7 +1224,6 @@ pub(crate) enum CgroupBlockedLaunchError {
     TeardownUnavailable(CgroupKillError),
     InheritedDescriptorReserved(RawFd),
     InheritedDescriptorNotDirectory(RawFd),
-    DuplicateInheritedDescriptor(RawFd),
     InvalidInheritedDescriptor { descriptor: RawFd, source: io::Error },
     InheritedDescriptorNotCloseOnExec(RawFd),
     Spawn(io::Error),
@@ -1247,7 +1239,6 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
             Self::TeardownUnavailable(source) => write!(formatter, "safe cgroup teardown is unavailable: {source}"),
             Self::InheritedDescriptorReserved(descriptor) => write!(formatter, "inherited directory descriptor {descriptor} overlaps standard I/O"),
             Self::InheritedDescriptorNotDirectory(descriptor) => write!(formatter, "inherited descriptor {descriptor} does not refer to a directory"),
-            Self::DuplicateInheritedDescriptor(descriptor) => write!(formatter, "inherited directory descriptor {descriptor} was supplied more than once"),
             Self::InvalidInheritedDescriptor { descriptor, source } => write!(formatter, "checking inherited directory descriptor {descriptor}: {source}"),
             Self::InheritedDescriptorNotCloseOnExec(descriptor) => write!(formatter, "inherited directory descriptor {descriptor} must be close-on-exec in the parent"),
             Self::Spawn(source) => write!(formatter, "spawning blocked Bubblewrap: {source}"),
