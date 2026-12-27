@@ -369,10 +369,11 @@ impl CgroupControllerReadiness {
     }
 
     pub(crate) fn required_controllers_already_enabled(&self) -> bool {
-        REQUIRED_CONTROLLERS.iter().all(|name| {
-            self.available_controllers.contains(*name)
-                && self.enabled_for_children.contains(*name)
-        })
+        self.cgroup_type == "domain"
+            && REQUIRED_CONTROLLERS.iter().all(|name| {
+                self.available_controllers.contains(*name)
+                    && self.enabled_for_children.contains(*name)
+            })
     }
 }
 
@@ -1441,9 +1442,10 @@ mod tests {
     #[test]
     fn controller_readiness_rejects_threaded_and_malformed_states() {
         let threaded = parse_cgroup_controller_readiness(
-            "threaded\n", "", "memory pids\n", ""
+            "threaded\n", "", "memory pids\n", "memory pids\n"
         ).unwrap();
         assert!(!threaded.may_enable_required_controllers());
+        assert!(!threaded.required_controllers_already_enabled());
 
         assert!(matches!(
             parse_cgroup_controller_readiness("unknown\n", "", "memory pids", ""),
