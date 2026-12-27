@@ -105,6 +105,18 @@ impl Default for AnalyzerConfig {
 
 const MAX_FIX_PASSES: usize = 8;
 
+/// Returns the containing directory used to anchor a single-file analysis.
+///
+/// A bare relative filename has an empty parent ("README.md" -> ""), which
+/// must be interpreted as the current directory rather than an empty path.
+fn analysis_root_for_file(target: &Path) -> PathBuf {
+    target
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf()
+}
+
 pub struct LintEngine;
 
 impl Default for LintEngine {
@@ -131,11 +143,7 @@ impl LintEngine {
         let scan_root = if request.target.is_dir() {
             request.target.clone()
         } else {
-            request
-                .target
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .to_path_buf()
+            analysis_root_for_file(&request.target)
         };
         let workspace = Workspace::open(&scan_root).map_err(|error| LintError::ReadFile {
             path: scan_root.clone(),
@@ -1218,6 +1226,22 @@ where
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn bare_relative_file_uses_current_directory_as_workspace_root() {
+        assert_eq!(
+            analysis_root_for_file(Path::new("README.md")),
+            PathBuf::from(".")
+        );
+        assert_eq!(
+            analysis_root_for_file(Path::new("./README.md")),
+            PathBuf::from(".")
+        );
+        assert_eq!(
+            analysis_root_for_file(Path::new("docs/README.md")),
+            PathBuf::from("docs")
+        );
+    }
 
     #[test]
     fn markdown_file_is_analyzed_without_being_modified_by_default() {
