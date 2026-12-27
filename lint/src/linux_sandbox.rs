@@ -508,7 +508,7 @@ mod tests {
         .unwrap();
         fs::write(proc_root.join("self/cgroup"), "0::/\n").unwrap();
         fs::write(cgroup_mount.join("cgroup.controllers"), "cpu memory pids\n").unwrap();
-        fs::write(cgroup_mount.join("cgroup.subtree_control"), "+cpu +memory +pids\n")
+        fs::write(cgroup_mount.join("cgroup.subtree_control"), "cpu memory pids\n")
             .unwrap();
         (temp, proc_root, cgroup_mount)
     }
@@ -542,7 +542,7 @@ mod tests {
     fn requires_only_controllers_used_by_the_resource_limit_plan() {
         let (_temp, proc_root, mount) = fixture();
         fs::write(mount.join("cgroup.controllers"), "memory pids cpu\n").unwrap();
-        fs::write(mount.join("cgroup.subtree_control"), "+memory +pids\n").unwrap();
+        fs::write(mount.join("cgroup.subtree_control"), "memory pids\n").unwrap();
 
         let probe = probe_cgroup_v2(&proc_root).unwrap();
         assert!(probe.required_controllers_enabled_for_children());
@@ -552,7 +552,7 @@ mod tests {
     #[test]
     fn distinguishes_available_from_enabled_controllers() {
         let (_temp, proc_root, mount) = fixture();
-        fs::write(mount.join("cgroup.subtree_control"), "+cpu +pids\n").unwrap();
+        fs::write(mount.join("cgroup.subtree_control"), "cpu pids\n").unwrap();
 
         let probe = probe_cgroup_v2(&proc_root).unwrap();
         assert!(probe.available_controllers().contains("memory"));
