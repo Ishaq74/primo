@@ -144,6 +144,7 @@ impl Workspace {
     }
 
     /// Returns the canonical path of the directory pinned by this workspace.
+    #[cfg(target_os = "linux")]
     pub(crate) fn canonical_root_path(&self) -> &Path {
         &self.root
     }
@@ -151,7 +152,7 @@ impl Workspace {
     /// Open an absolute directory path component-by-component without following
     /// symlinks. This is for pinning external mount sources; workspace-relative
     /// sources should use `open_unix_directory_relative` instead.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     pub(crate) fn open_unix_directory_absolute(path: &Path) -> io::Result<File> {
         if !path.is_absolute()
             || path.components().any(|component| {
@@ -791,7 +792,7 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn absolute_directory_open_rejects_symlinked_ancestors_and_parent_components() {
         use std::os::unix::fs::symlink;
