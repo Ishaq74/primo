@@ -90,9 +90,11 @@ impl MountPlan {
             return Err(MountPlanError::InvalidDestination);
         }
 
-        let (source, expected_metadata) = validate_source_directory(source)?;
-        let source_handle = Workspace::open_unix_directory_absolute(&source)
+        // Open first: the live descriptor pins the selected object while the
+        // subsequent path checks verify that the spelling still names it.
+        let source_handle = Workspace::open_unix_directory_absolute(source)
             .map_err(|error| MountPlanError::SourceUnavailable(error.to_string()))?;
+        let (source, expected_metadata) = validate_source_directory(source)?;
         ensure_handle_matches_path(&source_handle, &expected_metadata)?;
 
         self.add_validated(source, source_handle, destination, access)
