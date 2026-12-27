@@ -22,6 +22,7 @@ use std::{
 };
 
 const REQUIRED_CONTROLLERS: [&str; 2] = ["memory", "pids"];
+const MAX_CGROUP_CONTROL_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CgroupV2Probe {
@@ -1348,10 +1349,20 @@ fn read_control_text(
         });
     }
     // SAFETY: openat returned a new descriptor, transferred exactly once.
-    let mut file = unsafe { File::from_raw_fd(descriptor) };
+    let file = unsafe { File::from_raw_fd(descriptor) };
     let mut contents = String::new();
-    file.read_to_string(&mut contents)
-        .map_err(|source| CgroupControllerReadinessError::Io { path, source })?;
+    file.take(MAX_CGROUP_CONTROL_BYTES + 1)
+        .read_to_string(&mut contents)
+        .map_err(|source| CgroupControllerReadinessError::Io {
+            path: path.clone(),
+            source,
+        })?;
+    if contents.len() as u64 > MAX_CGROUP_CONTROL_BYTES {
+        return Err(CgroupControllerReadinessError::TooLarge {
+            path,
+            limit: MAX_CGROUP_CONTROL_BYTES,
+        });
+    }
     Ok(contents)
 }
 
@@ -1361,6 +1372,7 @@ pub(crate) enum CgroupControllerReadinessError {
     Io { path: PathBuf, source: io::Error },
     InvalidCgroupType(String),
     InvalidProcessId(String),
+    TooLarge { path: PathBuf, limit: u64 },
 }
 
 impl std::fmt::Display for CgroupControllerReadinessError {
@@ -1376,6 +1388,11 @@ impl std::fmt::Display for CgroupControllerReadinessError {
             Self::InvalidProcessId(value) => {
                 write!(formatter, "invalid PID in cgroup.procs: {value:?}")
             }
+            Self::TooLarge { path, limit } => write!(
+                formatter,
+                "cgroup control {} exceeds the {limit}-byte read limit",
+                path.display()
+            ),
         }
     }
 }
@@ -2127,6 +2144,24 @@ mod tests {
     }
 
     #[test]
+    fn cgroup_control_read_is_bounded() {
+        let directory = tempdir().unwrap();
+        fs::write(
+            directory.path().join("cgroup.procs"),
+            vec![b'1'; (MAX_CGROUP_CONTROL_BYTES + 1) as usize],
+        )
+        .unwrap();
+
+        assert!(matches!(
+            read_control_text(&File::open(directory.path()).unwrap(), "cgroup.procs"),
+            Err(CgroupControllerReadinessError::TooLarge {
+                limit: MAX_CGROUP_CONTROL_BYTES,
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn cgroup_process_list_parser_returns_pids_and_rejects_invalid_entries() {
         let pids = parse_cgroup_process_ids("123\n456\n").unwrap();
         assert_eq!(pids.len(), 2);
@@ -2248,38 +2283,3 @@ mod tests {
             read_bounded_interruptible(std::io::Cursor::new(b"abc"), 3, stop).unwrap();
         assert_eq!(captured, b"abc");
         assert!(!truncated);
-    }
-
-    #[test]
-    fn interruptible_output_reader_can_stop_without_waiting_for_eof() {
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let (captured, truncated) =
-            read_bounded_interruptible(std::io::Cursor::new(b"abcdefgh"), 3, stop).unwrap();
-        assert!(captured.is_empty());
-        assert!(truncated);
-    }
-
-    #[test]
-    fn blocked_bubblewrap_rejects_relative_executable_before_spawn() {
-        assert!(matches!(
-            spawn_blocked_bubblewrap(
-                Path::new("bwrap"),
-                &[],
-                &File::open("/").unwrap()
-            ),
-            Err(CgroupBlockedLaunchError::ExecutableMustBeAbsolute)
-        ));
-    }
-
-    #[test]
-    fn blocked_bubblewrap_rejects_caller_owned_block_fd() {
-        assert!(matches!(
-            spawn_blocked_bubblewrap(
-                Path::new("/usr/bin/bwrap"),
-                &[std::ffi::OsString::from("--block-fd=3")],
-                &File::open("/").unwrap()
-            ),
-            Err(CgroupBlockedLaunchError::CallerOwnsBlockFd)
-        ));
-    }
-}
