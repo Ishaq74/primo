@@ -2657,8 +2657,14 @@ mod tests {
                 std::ffi::OsString::from("--bind-fd"),
                 std::ffi::OsString::from("9"),
                 std::ffi::OsString::from("/workspace"),
+                std::ffi::OsString::from("--"),
+                std::ffi::OsString::from("/bin/true"),
             ],
-            vec![std::ffi::OsString::from("--ro-bind-fd=9")],
+            vec![
+                std::ffi::OsString::from("--ro-bind-fd=9"),
+                std::ffi::OsString::from("--"),
+                std::ffi::OsString::from("/bin/true"),
+            ],
         ] {
             assert!(matches!(
                 spawn_blocked_bubblewrap(
@@ -2679,7 +2685,11 @@ mod tests {
         let executable = Path::new("/bin/true");
 
         for option in ["--bind", "--ro-bind", "--dev-bind", "--ro-dev-bind", "--file"] {
-            let arguments = vec![std::ffi::OsString::from(option)];
+            let arguments = vec![
+                std::ffi::OsString::from(option),
+                std::ffi::OsString::from("--"),
+                std::ffi::OsString::from("/bin/true"),
+            ];
             assert!(matches!(
                 spawn_blocked_bubblewrap(
                     executable,
