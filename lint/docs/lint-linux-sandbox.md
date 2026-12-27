@@ -395,8 +395,25 @@ point de montage strictement descendant d'une source du plan. Le point de
 montage égal à la racine source est permis. Une sortie mountinfo vide,
 malformée ou trop grande entraîne un refus, jamais un fallback permissif.
 
-Référence amont : https://github.com/containers/bubblewrap/blob/main/bubblewrap.c
+Référence amont : https://github.com/containers/bubblewrap/blob/v0.12.0/bubblewrap.c
 (le helper `setup_op_bind_mount_fd` active `BIND_RECURSIVE`).
+
+Le contrat de `--block-fd` permet une vérification plus forte : dans Bubblewrap
+0.12.0, le blocage intervient après `setup_newroot` et la configuration des
+montages, après la perte des privilèges, mais avant l'exécution de la commande
+(`bubblewrap.c`, autour de `drop_privs` et de la lecture de `opt_block_fd`).
+Le parent lit donc `/proc/PID/mountinfo` et `/proc/PID/root/DEST` pendant que
+Bubblewrap est encore bloqué. Pour chaque destination, il exige un unique point
+de montage, l'option ro/rw attendue, l'absence de sous-montage non planifié et
+l'identité device/inode exacte avec le handle source. Toute divergence tue et
+attend le lanceur sans libérer la barrière. Bubblewrap effectue lui-même une
+vérification device/inode après chaque bind-fd ; le contrôle parent ajoute la
+vérification du mode d'accès et de la topologie finale.
+
+Références amont précises :
+- https://github.com/containers/bubblewrap/blob/v0.12.0/bubblewrap.c#L924-L940
+- https://github.com/containers/bubblewrap/blob/v0.12.0/bubblewrap.c#L1281-L1305
+- https://github.com/containers/bubblewrap/blob/v0.12.0/bubblewrap.c#L3388-L3398
 
 Le contrat de transmission est le suivant :
 
