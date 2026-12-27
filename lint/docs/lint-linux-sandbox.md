@@ -366,11 +366,19 @@ Le statut de sortie est converti via `ProcessStatus` dans `execution.rs`. La lec
 Le montage doit être construit à partir des descripteurs de répertoire conservés,
 et non à partir des chemins sources enregistrés dans `MountPlan`. Bubblewrap
 fournit `--bind-fd FD DEST` et `--ro-bind-fd FD DEST` depuis la version
-upstream 0.10.0. Ces options acceptent un descripteur désignant un répertoire
-ou un chemin ouvert ; le backend devra refuser toute version plus ancienne,
-sauf si un backport précis a été identifié et testé. La simple présence de
-l'exécutable ne suffit pas : la vérification de version et de l'option fait
-partie du préflight.
+upstream 0.10.0. Primo retient toutefois **0.12.0 comme version minimale** :
+cette version apporte la résolution sûre des chemins et le montage via
+`bind_mount_fd()` nécessaires au contrat de montage par descripteur. Une
+version 0.10 ou 0.11 ne satisfait donc pas le prérequis, même si elle reconnaît
+les options. Un backport ne pourra être accepté qu'après identification du
+commit exact et tests équivalents. La simple présence de l'exécutable ne suffit
+pas : la vérification de version et de l'option fait partie du préflight.
+
+Références amont :
+- https://github.com/containers/bubblewrap/releases/tag/v0.10.0 (introduction des options FD) ;
+- https://github.com/containers/bubblewrap/releases/tag/v0.12.0 (résolution sûre et évolution des montages par FD) ;
+- https://github.com/containers/bubblewrap/blob/main/bubblewrap.c (analyse des options et vérification après montage) ;
+- https://github.com/containers/bubblewrap/issues/755 (discussion amont sur les limites du montage par FD).
 
 Le contrat de transmission est le suivant :
 
