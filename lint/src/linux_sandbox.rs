@@ -1596,14 +1596,25 @@ pub(crate) fn spawn_blocked_bubblewrap(
 /// its output descriptors. A timeout or cancellation is returned only after
 /// cgroup teardown has been confirmed. If teardown cannot be confirmed, the
 /// function returns an I/O error instead of reporting a clean timeout/cancel.
+fn disarm_cgroup_watchdog(
+    watchdog: &mut CgroupWatchdog,
+) -> Result<(), crate::execution::ExecutionError> {
+    watchdog.disarm().map_err(|error| crate::execution::ExecutionError::Io {
+        stage: "disarming Bubblewrap cgroup watchdog",
+        message: error.to_string(),
+    })
+}
+
 pub(crate) fn supervise_blocked_bubblewrap(
-    child: &mut Child,
+    mut blocked: BlockedBubblewrap,
     cgroup_directory: &File,
     timeout: Duration,
     max_output_bytes: usize,
     cancellation: &crate::execution::CancellationToken,
 ) -> Result<crate::execution::ExecutionOutput, crate::execution::ExecutionError> {
     use crate::execution::{ExecutionError, ExecutionOutput, ProcessStatus};
+
+    let child = &mut blocked.child;
 
     if timeout.is_zero() || max_output_bytes == 0 {
         // No reader will be started for invalid parameters; close the read
@@ -1612,6 +1623,7 @@ pub(crate) fn supervise_blocked_bubblewrap(
         drop(child.stdout.take());
         drop(child.stderr.take());
         terminate_blocked_cgroup(child, cgroup_directory)?;
+        disarm_cgroup_watchdog(&mut blocked.watchdog)?;
         return Err(ExecutionError::InvalidDecision);
     }
 
@@ -1620,6 +1632,7 @@ pub(crate) fn supervise_blocked_bubblewrap(
         None => {
             drop(child.stderr.take());
             terminate_blocked_cgroup(child, cgroup_directory)?;
+            disarm_cgroup_watchdog(&mut blocked.watchdog)?;
             return Err(ExecutionError::Io {
                 stage: "starting Bubblewrap stdout reader",
                 message: "stdout pipe was not created".to_owned(),
@@ -1631,6 +1644,7 @@ pub(crate) fn supervise_blocked_bubblewrap(
         None => {
             drop(stdout);
             terminate_blocked_cgroup(child, cgroup_directory)?;
+            disarm_cgroup_watchdog(&mut blocked.watchdog)?;
             return Err(ExecutionError::Io {
                 stage: "starting Bubblewrap stderr reader",
                 message: "stderr pipe was not created".to_owned(),
@@ -1644,6 +1658,7 @@ pub(crate) fn supervise_blocked_bubblewrap(
         drop(stdout);
         drop(stderr);
         terminate_blocked_cgroup(child, cgroup_directory)?;
+        disarm_cgroup_watchdog(&mut blocked.watchdog)?;
         return Err(ExecutionError::Io {
             stage: "configuring Bubblewrap output pipes",
             message: error.to_string(),
@@ -1689,6 +1704,7 @@ pub(crate) fn supervise_blocked_bubblewrap(
             }
             let _ = stdout_reader.join();
             cleanup?;
+            disarm_cgroup_watchdog(&mut blocked.watchdog)?;
             return Err(ExecutionError::Io {
                 stage: "starting Bubblewrap stderr reader",
                 message: error.to_string(),
@@ -1698,10 +1714,24 @@ pub(crate) fn supervise_blocked_bubblewrap(
 
     let started = Instant::now();
     let status = loop {
+        if let Err(error) = blocked.watchdog.ensure_running() {
+            let cleanup = terminate_and_join_bubblewrap_readers(
+                child, cgroup_directory, &stop_readers, stdout_reader, stderr_reader,
+            );
+            if cleanup.is_ok() {
+                let _ = disarm_cgroup_watchdog(&mut blocked.watchdog);
+            }
+            return Err(ExecutionError::Io {
+                stage: "checking Bubblewrap cgroup watchdog",
+                message: error.to_string(),
+            });
+        }
+
         if cancellation.is_cancelled() {
             let _ = terminate_and_join_bubblewrap_readers(
                 child, cgroup_directory, &stop_readers, stdout_reader, stderr_reader,
             )?;
+            disarm_cgroup_watchdog(&mut blocked.watchdog)?;
             return Err(ExecutionError::Cancelled);
         }
 
@@ -1712,6 +1742,7 @@ pub(crate) fn supervise_blocked_bubblewrap(
                 let _ = terminate_and_join_bubblewrap_readers(
                     child, cgroup_directory, &stop_readers, stdout_reader, stderr_reader,
                 )?;
+                disarm_cgroup_watchdog(&mut blocked.watchdog)?;
                 return Err(ExecutionError::Io {
                     stage: "waiting for Bubblewrap",
                     message: error.to_string(),
@@ -1723,6 +1754,7 @@ pub(crate) fn supervise_blocked_bubblewrap(
             let _ = terminate_and_join_bubblewrap_readers(
                 child, cgroup_directory, &stop_readers, stdout_reader, stderr_reader,
             )?;
+            disarm_cgroup_watchdog(&mut blocked.watchdog)?;
             return Err(ExecutionError::TimedOut {
                 seconds: timeout
                     .as_secs()
@@ -1738,6 +1770,7 @@ pub(crate) fn supervise_blocked_bubblewrap(
         terminate_and_join_bubblewrap_readers(
             child, cgroup_directory, &stop_readers, stdout_reader, stderr_reader,
         )?;
+    disarm_cgroup_watchdog(&mut blocked.watchdog)?;
 
     Ok(ExecutionOutput {
         status: ProcessStatus::from_exit_status(status),
