@@ -2067,13 +2067,29 @@ fn find_nested_mount_points(
     Ok(nested)
 }
 
+fn path_for_directory_handle(directory: &File) -> Result<PathBuf, CgroupProbeError> {
+    let proc_path = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
+    let resolved = fs::read_link(&proc_path).map_err(|source| CgroupProbeError::Io {
+        path: proc_path,
+        source,
+    })?;
+    if !is_normalized_absolute_path(&resolved)
+        || resolved.to_string_lossy().ends_with(" (deleted)")
+    {
+        return Err(CgroupProbeError::InvalidMountInfo);
+    }
+    Ok(resolved)
+}
+
 fn ensure_mount_sources_have_no_submounts(
     mount_plan: &MountPlan,
 ) -> Result<(), CgroupBlockedLaunchError> {
     let mountinfo = read_to_string(Path::new("/proc/self/mountinfo"))
         .map_err(CgroupBlockedLaunchError::MountInfoProbe)?;
     for mount in mount_plan.mounts() {
-        let nested = find_nested_mount_points(&mountinfo, mount.source())
+        let pinned_path = path_for_directory_handle(mount.source_handle())
+            .map_err(CgroupBlockedLaunchError::MountInfoProbe)?;
+        let nested = find_nested_mount_points(&mountinfo, &pinned_path)
             .map_err(CgroupBlockedLaunchError::MountInfoProbe)?;
         if !nested.is_empty() {
             return Err(CgroupBlockedLaunchError::NestedSourceMounts {
