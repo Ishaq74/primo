@@ -715,7 +715,7 @@ pub(crate) fn spawn_blocked_bubblewrap(
     }
 
     let release = match child.stdin.as_mut() {
-        Some(stdin) => stdin.write_all(&[0]).and_then(|()| stdin.flush()),
+        Some(stdin) => stdin.write_all(&[0]),
         None => Err(io::Error::new(
             io::ErrorKind::BrokenPipe,
             "Bubblewrap barrier stdin was not created",
@@ -1778,6 +1778,37 @@ mod tests {
             fs::read_to_string(directory.path().join("cgroup.kill")).unwrap(),
             "sentinel"
         );
+    }
+
+    #[test]
+    fn blocked_launcher_is_killed_without_release_when_cgroup_placement_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempdir().unwrap();
+        let executable = directory.path().join("fake-bwrap");
+        let marker = directory.path().join("payload-ran");
+        fs::write(
+            &executable,
+            format!(
+                "#!/bin/sh\nIFS= read -r _\nprintf ran > '{}'\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let result = spawn_blocked_bubblewrap(
+            &executable,
+            &[std::ffi::OsString::from("--"), std::ffi::OsString::from("true")],
+            &File::open(directory.path()).unwrap(),
+        );
+        assert!(matches!(
+            result,
+            Err(CgroupBlockedLaunchError::Placement(
+                CgroupProcessPlacementError::NotCgroup2
+            ))
+        ));
+        assert!(!marker.exists(), "payload must not pass the closed barrier");
     }
 
     #[test]
