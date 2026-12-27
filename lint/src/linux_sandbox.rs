@@ -403,6 +403,126 @@ pub(crate) fn probe_cgroup_controller_readiness(
     parse_cgroup_controller_readiness(&cgroup_type, &process_list, &available, &enabled)
 }
 
+/// Enable the resource controllers for child cgroups after a fresh preflight.
+///
+/// Each missing controller is written as one complete cgroup command. If the
+/// second write fails, the first controller may remain enabled; callers must
+/// not launch an untrusted process after any error. The kernel rechecks the
+/// no-internal-process rule for each write.
+pub(crate) fn enable_required_cgroup_controllers(
+    parent: &File,
+) -> Result<(), CgroupControllerActivationError> {
+    let readiness = probe_cgroup_controller_readiness(parent)
+        .map_err(CgroupControllerActivationError::Readiness)?;
+    if readiness.required_controllers_already_enabled() {
+        return Ok(());
+    }
+    if !readiness.may_enable_required_controllers() {
+        return Err(CgroupControllerActivationError::NotReady {
+            cgroup_type: readiness.cgroup_type,
+            process_count: readiness.process_count,
+        });
+    }
+
+    for controller in REQUIRED_CONTROLLERS {
+        if !readiness.enabled_for_children.contains(controller) {
+            write_controller_activation(parent, controller)?;
+        }
+    }
+
+    let verified = probe_cgroup_controller_readiness(parent)
+        .map_err(CgroupControllerActivationError::Readiness)?;
+    if !verified.required_controllers_already_enabled() {
+        return Err(CgroupControllerActivationError::Verification);
+    }
+    Ok(())
+}
+
+fn write_controller_activation(
+    parent: &File,
+    controller: &'static str,
+) -> Result<(), CgroupControllerActivationError> {
+    let path = PathBuf::from("cgroup.subtree_control");
+    let control = std::ffi::CString::new("cgroup.subtree_control")
+        .expect("static control name contains no NUL");
+    let command = format!("+{controller}\\n");
+    // SAFETY: parent is borrowed and the fixed control name is NUL-terminated.
+    // O_NOFOLLOW prevents a symlink from redirecting the control-file open.
+    let descriptor = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            control.as_ptr(),
+            libc::O_WRONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+        )
+    };
+    if descriptor < 0 {
+        return Err(CgroupControllerActivationError::Io {
+            path,
+            source: io::Error::last_os_error(),
+        });
+    }
+    // SAFETY: openat returned a new descriptor, transferred exactly once.
+    let file = unsafe { File::from_raw_fd(descriptor) };
+    loop {
+        // cgroup control commands must be delivered in one write operation.
+        // SAFETY: command remains alive and readable for the duration of write.
+        let written = unsafe {
+            libc::write(file.as_raw_fd(), command.as_ptr().cast(), command.len())
+        };
+        if written < 0 {
+            let source = io::Error::last_os_error();
+            if source.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(CgroupControllerActivationError::Io { path, source });
+        }
+        if written as usize != command.len() {
+            return Err(CgroupControllerActivationError::Io {
+                path,
+                source: io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "cgroup.subtree_control accepted only a partial command",
+                ),
+            });
+        }
+        return Ok(());
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum CgroupControllerActivationError {
+    Readiness(CgroupControllerReadinessError),
+    NotReady { cgroup_type: String, process_count: usize },
+    Io { path: PathBuf, source: io::Error },
+    Verification,
+}
+
+impl std::fmt::Display for CgroupControllerActivationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Readiness(source) => write!(formatter, "checking cgroup controller readiness: {source}"),
+            Self::NotReady { cgroup_type, process_count } => write!(
+                formatter,
+                "cannot enable domain controllers: cgroup type is {cgroup_type:?} with {process_count} process(es)",
+            ),
+            Self::Io { path, source } => {
+                write!(formatter, "activating cgroup controller via {}: {source}", path.display())
+            }
+            Self::Verification => formatter.write_str("required cgroup controllers were not enabled after activation"),
+        }
+    }
+}
+
+impl std::error::Error for CgroupControllerActivationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Readiness(source) => Some(source),
+            Self::Io { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
 fn parse_cgroup_controller_readiness(
     cgroup_type: &str,
     process_list: &str,
