@@ -684,97 +684,108 @@ where
             ))
         })?;
     let backup_root = backup_directory.path().join("files");
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        let mut builder = fs::DirBuilder::new();
-        builder.mode(0o700).create(&backup_root).map_err(|error| {
-            LintError::FixApplication(format!(
-                "cannot create private recovery files directory: {error}"
-            ))
-        })?;
-    }
     let mut backup_paths = Vec::with_capacity(staged.len());
     let mut total_backup_bytes = 0_u64;
 
-    // Preserve every original source before the first workspace write. The
-    // private temporary directory remains if rollback cannot safely complete
-    // or the process is forcibly interrupted.
-    for (path, original, _, _) in &staged {
-        total_backup_bytes =
-            next_fix_backup_size(total_backup_bytes, original.len()).ok_or_else(|| {
+    // Prepare all snapshots and their recovery map before the first workspace
+    // write. If preparation fails, explicitly close the partial directory so
+    // a cleanup failure can be reported with its exact location.
+    let prepare_result = (|| -> Result<(), LintError> {
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut builder = fs::DirBuilder::new();
+            builder.mode(0o700).create(&backup_root).map_err(|error| {
                 LintError::FixApplication(format!(
-                    "recovery snapshots exceed the {} MiB transaction limit",
-                    MAX_FIX_BACKUP_BYTES / (1024 * 1024)
+                    "cannot create private recovery files directory: {error}"
                 ))
             })?;
-        let relative = workspace.relative_path(path).map_err(|error| {
-            LintError::FixApplication(format!(
-                "cannot prepare recovery copy for {}: {error}",
-                path.display()
-            ))
-        })?;
-        if relative.as_os_str().is_empty() {
-            return Err(LintError::FixApplication(
-                "cannot create a recovery copy for the workspace root".to_owned(),
-            ));
         }
-        let backup_path = backup_root.join(relative);
-        let parent = backup_path.parent().ok_or_else(|| {
-            LintError::FixApplication(format!(
-                "cannot determine recovery directory for {}",
-                path.display()
-            ))
-        })?;
-        fs::create_dir_all(parent).map_err(|error| {
-            LintError::FixApplication(format!(
-                "cannot create recovery directory for {}: {error}",
-                path.display()
-            ))
-        })?;
-        let mut backup_file = {
-            use std::os::unix::fs::OpenOptionsExt;
 
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&backup_path)
-                .map_err(|error| {
+        for (path, original, _, _) in &staged {
+            total_backup_bytes =
+                next_fix_backup_size(total_backup_bytes, original.len()).ok_or_else(|| {
                     LintError::FixApplication(format!(
-                        "cannot save recovery copy for {}: {error}",
-                        path.display()
+                        "recovery snapshots exceed the {} MiB transaction limit",
+                        MAX_FIX_BACKUP_BYTES / (1024 * 1024)
                     ))
-                })?
-        };
-        backup_file
-            .write_all(original.as_bytes())
-            .map_err(|error| {
+                })?;
+            let relative = workspace.relative_path(path).map_err(|error| {
                 LintError::FixApplication(format!(
-                    "cannot write recovery copy for {}: {error}",
+                    "cannot prepare recovery copy for {}: {error}",
                     path.display()
                 ))
             })?;
-        backup_file.sync_all().map_err(|error| {
-            LintError::FixApplication(format!(
-                "cannot sync recovery copy for {}: {error}",
-                path.display()
-            ))
-        })?;
-        backup_paths.push((path.clone(), backup_path));
-    }
+            if relative.as_os_str().is_empty() {
+                return Err(LintError::FixApplication(
+                    "cannot create a recovery copy for the workspace root".to_owned(),
+                ));
+            }
+            let backup_path = backup_root.join(relative);
+            let parent = backup_path.parent().ok_or_else(|| {
+                LintError::FixApplication(format!(
+                    "cannot determine recovery directory for {}",
+                    path.display()
+                ))
+            })?;
+            fs::create_dir_all(parent).map_err(|error| {
+                LintError::FixApplication(format!(
+                    "cannot create recovery directory for {}: {error}",
+                    path.display()
+                ))
+            })?;
+            let mut backup_file = {
+                use std::os::unix::fs::OpenOptionsExt;
 
-    if let Err(error) =
-        write_fix_recovery_manifest(backup_directory.path(), &backup_root, workspace, &backup_paths)
-    {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&backup_path)
+                    .map_err(|error| {
+                        LintError::FixApplication(format!(
+                            "cannot save recovery copy for {}: {error}",
+                            path.display()
+                        ))
+                    })?
+            };
+            backup_file
+                .write_all(original.as_bytes())
+                .map_err(|error| {
+                    LintError::FixApplication(format!(
+                        "cannot write recovery copy for {}: {error}",
+                        path.display()
+                    ))
+                })?;
+            backup_file.sync_all().map_err(|error| {
+                LintError::FixApplication(format!(
+                    "cannot sync recovery copy for {}: {error}",
+                    path.display()
+                ))
+            })?;
+            backup_paths.push((path.clone(), backup_path));
+        }
+
+        write_fix_recovery_manifest(
+            backup_directory.path(),
+            &backup_root,
+            workspace,
+            &backup_paths,
+        )
+        .map_err(|error| {
+            LintError::FixApplication(format!("cannot write fix recovery manifest: {error}"))
+        })?;
+        Ok(())
+    })();
+
+    if let Err(error) = prepare_result {
         let recovery_path = backup_directory.path().to_path_buf();
-        let cleanup = backup_directory.close();
-        return Err(LintError::FixApplication(match cleanup {
-            Ok(()) => format!("cannot write fix recovery manifest: {error}"),
-            Err(cleanup_error) => format!(
-                "cannot write fix recovery manifest: {error}; partial recovery directory at {} could not be removed: {cleanup_error}",
+        return Err(match backup_directory.close() {
+            Ok(()) => error,
+            Err(cleanup_error) => LintError::FixApplication(format!(
+                "{error}; partial recovery directory at {} could not be removed: {cleanup_error}",
                 recovery_path.display()
-            ),
-        }));
+            )),
+        });
     }
 
     let mut applied: Vec<(PathBuf, String, String, FileIdentity)> = Vec::new();
