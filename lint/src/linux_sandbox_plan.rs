@@ -162,8 +162,17 @@ impl MountPlan {
         destination: &Path,
         access: MountAccess,
     ) -> Result<(), MountPlanError> {
+        let source_metadata = source_handle
+            .metadata()
+            .map_err(|error| MountPlanError::SourceUnavailable(error.to_string()))?;
         for existing in &self.mounts {
-            if source == existing.source
+            let existing_metadata = existing
+                .source_handle
+                .metadata()
+                .map_err(|error| MountPlanError::SourceUnavailable(error.to_string()))?;
+            if source_metadata.dev() == existing_metadata.dev()
+                && source_metadata.ino() == existing_metadata.ino()
+                || source == existing.source
                 || source.starts_with(&existing.source)
                 || existing.source.starts_with(&source)
             {
@@ -471,6 +480,18 @@ mod tests {
             ),
             Err(MountPlanError::SourceUnavailable(_))
         ));
+    }
+
+    #[test]
+    fn cloned_directory_handles_have_the_same_source_identity() {
+        let directory = tempfile::tempdir().unwrap();
+        let handle = Workspace::open_unix_directory_absolute(directory.path()).unwrap();
+        let clone = handle.try_clone().unwrap();
+
+        let original = handle.metadata().unwrap();
+        let duplicate = clone.metadata().unwrap();
+        assert_eq!(original.dev(), duplicate.dev());
+        assert_eq!(original.ino(), duplicate.ino());
     }
 
     #[test]
