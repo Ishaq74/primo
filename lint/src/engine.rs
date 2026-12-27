@@ -1156,11 +1156,19 @@ where
         let backup_directory = match create_backup_directory(&path) {
             Ok(directory) => directory,
             Err(error) => {
-                let _ = fs::remove_file(&temporary_path);
-                let cleanup_failures = cleanup_prepared_fixes(&prepared);
+                let mut cleanup_failures = cleanup_prepared_fixes(&prepared);
+                if let Err(cleanup_error) = fs::remove_file(&temporary_path) {
+                    if cleanup_error.kind() != std::io::ErrorKind::NotFound {
+                        cleanup_failures.push(format!(
+                            "cannot remove temporary file {}: {cleanup_error}",
+                            temporary_path.display()
+                        ));
+                    }
+                }
                 return Err(LintError::FixApplication(format!(
-                    "cannot prepare rollback for {}: {error}",
-                    path.display()
+                    "cannot prepare rollback for {}: {error}{}",
+                    path.display(),
+                    format_cleanup_failures(&cleanup_failures)
                 )));
             }
         };
@@ -1239,9 +1247,10 @@ where
                 })
                 .unwrap_or_default();
             return Err(LintError::FixApplication(format!(
-                "cannot install replacement for {} without replacing an existing destination: {error}{current_restore_message}{}",
+                "cannot install replacement for {} without replacing an existing destination: {error}{current_restore_message}{}{}",
                 path.display(),
-                format_rollback_failures(&rollback_failures)
+                format_rollback_failures(&rollback_failures),
+                format_cleanup_failures(&cleanup_failures)
             )));
         }
         prepared[index].replacement_installed = true;
@@ -1423,6 +1432,31 @@ mod tests {
 mod fix_transaction_tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn cleanup_reports_a_temporary_entry_that_cannot_be_removed() {
+        let directory = tempfile::tempdir().unwrap();
+        let temporary_path = directory.path().join("temporary-directory");
+        let backup_directory = directory.path().join("backup");
+        fs::create_dir(&temporary_path).unwrap();
+        fs::create_dir(&backup_directory).unwrap();
+        let prepared = [PreparedFix {
+            path: directory.path().join("source.md"),
+            temporary_path: temporary_path.clone(),
+            backup_directory: backup_directory.clone(),
+            backup_path: backup_directory.join("source.md"),
+            original_content: "original".to_owned(),
+            replacement_content: "updated".to_owned(),
+            original_backed_up: false,
+            replacement_installed: false,
+        }];
+
+        let failures = cleanup_prepared_fixes(&prepared);
+
+        assert!(failures.iter().any(|failure| failure.contains(&temporary_path.display().to_string())));
+        assert!(backup_directory.exists() == false);
+        fs::remove_dir(&temporary_path).unwrap();
+    }
 
     #[test]
     fn rollback_preserves_a_concurrent_edit_and_leaves_the_original_backup() {
