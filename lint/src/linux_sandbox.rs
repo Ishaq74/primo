@@ -173,6 +173,7 @@ pub(crate) enum CgroupProbeError {
     CgroupPathOutsideMount,
     InvalidCgroupPath,
     InvalidMountInfo,
+    InvalidProcessSyscall,
 }
 
 impl std::fmt::Display for CgroupProbeError {
@@ -197,6 +198,7 @@ impl std::fmt::Display for CgroupProbeError {
                 formatter.write_str("the process cgroup path is not a normalized absolute path")
             }
             Self::InvalidMountInfo => formatter.write_str("invalid /proc mountinfo entry"),
+            Self::InvalidProcessSyscall => formatter.write_str("invalid /proc process syscall entry"),
         }
     }
 }
@@ -981,7 +983,7 @@ pub(crate) fn spawn_blocked_bubblewrap(
     }) {
         return Err(CgroupBlockedLaunchError::CallerOwnsBindFd);
     }
-    const UNPLANNED_MOUNT_OPTIONS: [&str; 12] = [
+    const UNPLANNED_MOUNT_OPTIONS: [&str; 13] = [
         "--bind",
         "--ro-bind",
         "--dev-bind",
@@ -994,6 +996,7 @@ pub(crate) fn spawn_blocked_bubblewrap(
         "--ro-bind-data",
         "--file",
         "--file-data",
+        "--args",
     ];
     if bubblewrap_options.iter().any(|argument| {
         UNPLANNED_MOUNT_OPTIONS.iter().any(|option| {
@@ -1036,6 +1039,12 @@ pub(crate) fn spawn_blocked_bubblewrap(
         let _ = child.kill();
         let _ = child.wait();
         return Err(CgroupBlockedLaunchError::Placement(error));
+    }
+
+    if let Err(error) = wait_for_bubblewrap_barrier(child.id()) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
     }
 
     if let Err(error) = verify_child_mount_plan(child.id(), mount_plan) {
@@ -1385,6 +1394,8 @@ pub(crate) enum CgroupBlockedLaunchError {
     CallerOwnsBindFd,
     CallerOwnsMounts,
     MountInfoProbe(CgroupProbeError),
+    BarrierProbe(CgroupProbeError),
+    BarrierTimeout,
     NestedSourceMounts {
         source: PathBuf,
         mount_points: Vec<PathBuf>,
@@ -1428,6 +1439,8 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
             Self::CallerOwnsBindFd => formatter.write_str("bind-fd options must be generated from the pinned mount plan"),
             Self::CallerOwnsMounts => formatter.write_str("host source mounts must be generated from the pinned mount plan"),
             Self::MountInfoProbe(source) => write!(formatter, "checking source mount topology: {source}"),
+            Self::BarrierProbe(source) => write!(formatter, "checking Bubblewrap barrier state: {source}"),
+            Self::BarrierTimeout => formatter.write_str("Bubblewrap did not reach its post-setup block-fd read before timeout"),
             Self::NestedSourceMounts { source, mount_points } => write!(
                 formatter,
                 "source {} contains nested mount points: {}",
@@ -1484,7 +1497,7 @@ impl std::error::Error for CgroupBlockedLaunchError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::InvalidInheritedDescriptor { source, .. } => Some(source),
-            Self::MountInfoProbe(source) => Some(source),
+            Self::MountInfoProbe(source) | Self::BarrierProbe(source) => Some(source),
             Self::MountTargetUnavailable { source, .. } => Some(source),
             Self::Spawn(source) | Self::Release(source) => Some(source),
             Self::Placement(source) => Some(source),
@@ -2184,6 +2197,43 @@ fn mount_options_match_access(options: &str, access: MountAccess) -> bool {
     match access {
         MountAccess::ReadOnly => is_read_only && !is_read_write,
         MountAccess::ReadWrite => is_read_write && !is_read_only,
+    }
+}
+
+fn parse_proc_syscall_number(value: &str) -> Option<u64> {
+    let value = value.strip_prefix("0x").unwrap_or(value);
+    value
+        .parse::<u64>()
+        .ok()
+        .or_else(|| u64::from_str_radix(value, 16).ok())
+}
+
+fn is_blocked_on_bubblewrap_barrier(contents: &str) -> bool {
+    let mut fields = contents.split_whitespace();
+    let Some(syscall) = fields.next().and_then(parse_proc_syscall_number) else {
+        return false;
+    };
+    let Some(descriptor) = fields.next().and_then(parse_proc_syscall_number) else {
+        return false;
+    };
+    syscall == libc::SYS_read as u64 && descriptor == 0
+}
+
+fn wait_for_bubblewrap_barrier(child_pid: u32) -> Result<(), CgroupBlockedLaunchError> {
+    const BARRIER_TIMEOUT: Duration = Duration::from_secs(5);
+    let path = PathBuf::from(format!("/proc/{child_pid}/syscall"));
+    let deadline = std::time::Instant::now() + BARRIER_TIMEOUT;
+
+    loop {
+        let contents =
+            read_to_string(&path).map_err(CgroupBlockedLaunchError::BarrierProbe)?;
+        if is_blocked_on_bubblewrap_barrier(&contents) {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(CgroupBlockedLaunchError::BarrierTimeout);
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
