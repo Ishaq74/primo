@@ -1073,6 +1073,29 @@ struct CgroupWatchdog {
     disarm_writer: Option<std::os::unix::net::UnixStream>,
 }
 
+impl Drop for CgroupWatchdog {
+    fn drop(&mut self) {
+        // Closing the control writer makes the helper kill the cgroup. Reap
+        // it on ordinary error paths; after SIGKILL the kernel closes the FD
+        // and the helper is reparented, so this Drop implementation won't run.
+        self.disarm_writer.take();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match self.process.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                _ => {
+                    let _ = self.process.kill();
+                    let _ = self.process.wait();
+                    break;
+                }
+            }
+        }
+    }
+}
+
 impl CgroupWatchdog {
     fn ensure_running(&mut self) -> Result<(), CgroupBlockedLaunchError> {
         match self
@@ -1170,15 +1193,22 @@ fn spawn_cgroup_watchdog(
     drop(kill_writer);
     drop(control_reader);
 
-    let mut disarm_writer = disarm_writer;
-    disarm_writer
+    let mut watchdog = CgroupWatchdog {
+        process,
+        disarm_writer: Some(disarm_writer),
+    };
+    let writer = watchdog
+        .disarm_writer
+        .as_mut()
+        .expect("watchdog control writer is present before disarm");
+    writer
         .set_read_timeout(Some(Duration::from_secs(2)))
         .map_err(CgroupBlockedLaunchError::WatchdogSpawn)?;
     let mut ready = [0_u8; 1];
-    disarm_writer
+    writer
         .read_exact(&mut ready)
         .map_err(CgroupBlockedLaunchError::WatchdogSpawn)?;
-    disarm_writer
+    writer
         .set_read_timeout(None)
         .map_err(CgroupBlockedLaunchError::WatchdogSpawn)?;
     if ready != [b'R'] {
@@ -1187,11 +1217,6 @@ fn spawn_cgroup_watchdog(
             "sandbox watchdog sent an invalid readiness byte",
         )));
     }
-
-    let mut watchdog = CgroupWatchdog {
-        process,
-        disarm_writer: Some(disarm_writer),
-    };
     watchdog.ensure_running()?;
     Ok(watchdog)
 }
