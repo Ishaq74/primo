@@ -738,6 +738,18 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         fs::create_dir(directory.path().join("source")).unwrap();
         let workspace = Workspace::open(directory.path()).unwrap();
+
+        // SAFETY: workspace owns its live root descriptor for this check.
+        let root_flags = unsafe {
+            libc::fcntl(workspace.root_handle.as_raw_fd(), libc::F_GETFD)
+        };
+        assert!(root_flags >= 0);
+        assert_ne!(
+            root_flags & libc::FD_CLOEXEC,
+            0,
+            "workspace root handle must not leak across exec"
+        );
+
         let handle = workspace
             .open_unix_directory_relative(Path::new("source"))
             .unwrap();
