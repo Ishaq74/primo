@@ -7,7 +7,7 @@
 
 use crate::{
     linux_sandbox_plan::{MountAccess, MountPlan},
-    security::NetworkPolicy,
+    security::{NetworkPolicy, ResourceLimits},
     workspace::Workspace,
 };
 use std::{
@@ -1345,6 +1345,7 @@ pub(crate) fn spawn_blocked_bubblewrap(
     mount_plan: &MountPlan,
     arguments: &[std::ffi::OsString],
     network_policy: NetworkPolicy,
+    limits: ResourceLimits,
     cgroup_directory: &File,
 ) -> Result<BlockedBubblewrap, CgroupBlockedLaunchError> {
     if !executable.is_absolute() {
@@ -1454,6 +1455,9 @@ pub(crate) fn spawn_blocked_bubblewrap(
     ensure_mount_sources_have_no_submounts(mount_plan)?;
     validate_sandbox_cgroup(cgroup_directory)
         .map_err(CgroupBlockedLaunchError::TeardownUnavailable)?;
+    CgroupLimitPlan::from_resource_limits(limits)
+        .apply_and_verify(cgroup_directory)
+        .map_err(CgroupBlockedLaunchError::CgroupLimits)?;
 
     let executable_handle = open_trusted_bubblewrap(executable)?;
     let executable_path =
@@ -1994,6 +1998,7 @@ pub(crate) enum CgroupBlockedLaunchError {
         destination: PathBuf,
     },
     TeardownUnavailable(CgroupKillError),
+    CgroupLimits(CgroupLimitApplyError),
     InheritedDescriptorReserved(RawFd),
     InheritedDescriptorNotDirectory(RawFd),
     InvalidInheritedDescriptor { descriptor: RawFd, source: io::Error },
@@ -2082,6 +2087,7 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
                 source.display()
             ),
             Self::TeardownUnavailable(source) => write!(formatter, "safe cgroup teardown is unavailable: {source}"),
+            Self::CgroupLimits(source) => write!(formatter, "applying sandbox cgroup limits: {source}"),
             Self::InheritedDescriptorReserved(descriptor) => write!(formatter, "inherited descriptor {descriptor} overlaps standard I/O"),
             Self::InheritedDescriptorNotDirectory(descriptor) => write!(formatter, "inherited descriptor {descriptor} does not refer to a directory"),
             Self::InvalidInheritedDescriptor { descriptor, source } => write!(formatter, "checking inherited descriptor {descriptor}: {source}"),
@@ -2112,6 +2118,7 @@ impl std::error::Error for CgroupBlockedLaunchError {
             | Self::Release(source) => Some(source),
             Self::Placement(source) | Self::SandboxProcessPlacement(source) => Some(source),
             Self::TeardownUnavailable(source) => Some(source),
+            Self::CgroupLimits(source) => Some(source),
             _ => None,
         }
     }
@@ -4032,6 +4039,8 @@ mod tests {
                 &MountPlan::default(),
                 &missing_userns,
                 NetworkPolicy::Deny,
+
+                ResourceLimits::default(),
                 &cgroup,
             ),
             Err(CgroupBlockedLaunchError::MissingUserNamespace)
@@ -4048,6 +4057,8 @@ mod tests {
                 &MountPlan::default(),
                 &missing_pidns,
                 NetworkPolicy::Deny,
+
+                ResourceLimits::default(),
                 &cgroup,
             ),
             Err(CgroupBlockedLaunchError::MissingPidNamespace)
@@ -4067,6 +4078,8 @@ mod tests {
                 &MountPlan::default(),
                 &caller_proc,
                 NetworkPolicy::Deny,
+
+                ResourceLimits::default(),
                 &cgroup,
             ),
             Err(CgroupBlockedLaunchError::CallerOwnsProcMount)
@@ -4085,6 +4098,8 @@ mod tests {
                 &MountPlan::default(),
                 &caller_info_fd,
                 NetworkPolicy::Deny,
+
+                ResourceLimits::default(),
                 &cgroup,
             ),
             Err(CgroupBlockedLaunchError::CallerOwnsInfoFd)
@@ -4104,6 +4119,8 @@ mod tests {
                 &MountPlan::default(),
                 &caller_userns_fd,
                 NetworkPolicy::Deny,
+
+                ResourceLimits::default(),
                 &cgroup,
             ),
             Err(CgroupBlockedLaunchError::CallerOwnsUsernsBlockFd)
@@ -4138,6 +4155,8 @@ mod tests {
                     &MountPlan::default(),
                     &arguments,
                     NetworkPolicy::Deny,
+
+                    ResourceLimits::default(),
                     &cgroup,
                 ),
                 Err(CgroupBlockedLaunchError::CallerOwnsNetworkNamespace)
@@ -4164,6 +4183,8 @@ mod tests {
                 &MountPlan::default(),
                 &arguments,
                 NetworkPolicy::Deny,
+
+                ResourceLimits::default(),
                 &cgroup,
             ),
             Err(CgroupBlockedLaunchError::CallerOwnsBlockFd)
@@ -4200,6 +4221,8 @@ mod tests {
                     &MountPlan::default(),
                     &arguments,
                     NetworkPolicy::Deny,
+
+                    ResourceLimits::default(),
                     &cgroup,
                 ),
                 Err(CgroupBlockedLaunchError::CallerOwnsBindFd)
@@ -4227,6 +4250,8 @@ mod tests {
                     &MountPlan::default(),
                     &arguments,
                     NetworkPolicy::Deny,
+
+                    ResourceLimits::default(),
                     &cgroup,
                 ),
                 Err(CgroupBlockedLaunchError::CallerOwnsMounts)
@@ -4254,6 +4279,8 @@ mod tests {
                 &MountPlan::default(),
                 &arguments,
                 NetworkPolicy::Deny,
+
+                ResourceLimits::default(),
                 &cgroup,
             ),
             Err(CgroupBlockedLaunchError::TeardownUnavailable(_))
