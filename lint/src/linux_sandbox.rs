@@ -10,9 +10,10 @@ use std::{
     fs,
     fs::File,
     io::{self, Read, Write},
-    os::fd::{AsRawFd, FromRawFd},
+    os::fd::{AsRawFd, FromRawFd, RawFd},
     path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::{atomic::{AtomicBool, Ordering}, Arc},
     thread,
     time::{Duration, Instant},
 };
@@ -822,18 +823,34 @@ pub(crate) fn supervise_blocked_bubblewrap(
         }
     };
 
+    if let Err(error) = set_pipe_nonblocking(stdout.as_raw_fd())
+        .and_then(|()| set_pipe_nonblocking(stderr.as_raw_fd()))
+    {
+        terminate_blocked_cgroup(child, cgroup_directory)?;
+        return Err(ExecutionError::Io {
+            stage: "configuring Bubblewrap output pipes",
+            message: error.to_string(),
+        });
+    }
+
+    // Nonblocking readers can be stopped and joined even if cgroup teardown
+    // fails and a descendant keeps an output descriptor open.
+    let stop_readers = Arc::new(AtomicBool::new(false));
+    let stdout_stop = Arc::clone(&stop_readers);
+    let stderr_stop = Arc::clone(&stop_readers);
     let stdout_reader = thread::spawn(move || {
-        crate::execution::read_bounded(stdout, max_output_bytes)
+        read_bounded_interruptible(stdout, max_output_bytes, stdout_stop)
     });
     let stderr_reader = thread::spawn(move || {
-        crate::execution::read_bounded(stderr, max_output_bytes)
+        read_bounded_interruptible(stderr, max_output_bytes, stderr_stop)
     });
 
     let started = Instant::now();
     let status = loop {
         if cancellation.is_cancelled() {
-            terminate_blocked_cgroup(child, cgroup_directory)?;
-            let _ = join_bubblewrap_readers(stdout_reader, stderr_reader)?;
+            let _ = terminate_and_join_bubblewrap_readers(
+                child, cgroup_directory, &stop_readers, stdout_reader, stderr_reader,
+            )?;
             return Err(ExecutionError::Cancelled);
         }
 
@@ -841,8 +858,9 @@ pub(crate) fn supervise_blocked_bubblewrap(
             Ok(Some(status)) => break status,
             Ok(None) => {}
             Err(error) => {
-                terminate_blocked_cgroup(child, cgroup_directory)?;
-                let _ = join_bubblewrap_readers(stdout_reader, stderr_reader)?;
+                let _ = terminate_and_join_bubblewrap_readers(
+                    child, cgroup_directory, &stop_readers, stdout_reader, stderr_reader,
+                )?;
                 return Err(ExecutionError::Io {
                     stage: "waiting for Bubblewrap",
                     message: error.to_string(),
@@ -851,8 +869,9 @@ pub(crate) fn supervise_blocked_bubblewrap(
         }
 
         if started.elapsed() >= timeout {
-            terminate_blocked_cgroup(child, cgroup_directory)?;
-            let _ = join_bubblewrap_readers(stdout_reader, stderr_reader)?;
+            let _ = terminate_and_join_bubblewrap_readers(
+                child, cgroup_directory, &stop_readers, stdout_reader, stderr_reader,
+            )?;
             return Err(ExecutionError::TimedOut {
                 seconds: timeout.as_secs(),
             });
@@ -862,9 +881,10 @@ pub(crate) fn supervise_blocked_bubblewrap(
 
     // Bubblewrap may have exited while descendants remain in the cgroup.
     // Always kill and verify the whole subtree before returning output.
-    terminate_blocked_cgroup(child, cgroup_directory)?;
     let (stdout, stdout_truncated, stderr, stderr_truncated) =
-        join_bubblewrap_readers(stdout_reader, stderr_reader)?;
+        terminate_and_join_bubblewrap_readers(
+            child, cgroup_directory, &stop_readers, stdout_reader, stderr_reader,
+        )?;
 
     Ok(ExecutionOutput {
         status: ProcessStatus::from_exit_status(status),
@@ -897,6 +917,68 @@ fn terminate_blocked_cgroup(
             })
         }
     }
+}
+
+fn set_pipe_nonblocking(descriptor: RawFd) -> io::Result<()> {
+    // SAFETY: fcntl only inspects and updates flags on the live pipe descriptor.
+    let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: descriptor remains owned by the caller and the flags are valid.
+    if unsafe { libc::fcntl(descriptor, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn read_bounded_interruptible<R: Read>(
+    mut reader: R,
+    limit: usize,
+    stop: Arc<AtomicBool>,
+) -> io::Result<(Vec<u8>, bool)> {
+    let mut captured = Vec::new();
+    let mut buffer = [0_u8; 8 * 1024];
+    let mut truncated = false;
+    loop {
+        if stop.load(Ordering::Acquire) {
+            truncated = true;
+            break;
+        }
+        match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => {
+                let remaining = limit.saturating_sub(captured.len());
+                let keep = remaining.min(read);
+                captured.extend_from_slice(&buffer[..keep]);
+                truncated |= keep < read;
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok((captured, truncated))
+}
+
+fn terminate_and_join_bubblewrap_readers(
+    child: &mut Child,
+    cgroup_directory: &File,
+    stop_readers: &AtomicBool,
+    stdout_reader: thread::JoinHandle<io::Result<(Vec<u8>, bool)>>,
+    stderr_reader: thread::JoinHandle<io::Result<(Vec<u8>, bool)>>,
+) -> Result<(Vec<u8>, bool, Vec<u8>, bool), crate::execution::ExecutionError> {
+    let cleanup = terminate_blocked_cgroup(child, cgroup_directory);
+    if cleanup.is_err() {
+        // A failed cgroup kill can leave descendants holding the pipes open.
+        // Ask both nonblocking readers to stop before joining them.
+        stop_readers.store(true, Ordering::Release);
+    }
+    let readers = join_bubblewrap_readers(stdout_reader, stderr_reader);
+    cleanup?;
+    readers
 }
 
 fn join_bubblewrap_readers(
