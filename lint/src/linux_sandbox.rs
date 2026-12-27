@@ -838,12 +838,37 @@ pub(crate) fn supervise_blocked_bubblewrap(
     let stop_readers = Arc::new(AtomicBool::new(false));
     let stdout_stop = Arc::clone(&stop_readers);
     let stderr_stop = Arc::clone(&stop_readers);
-    let stdout_reader = thread::spawn(move || {
-        read_bounded_interruptible(stdout, max_output_bytes, stdout_stop)
-    });
-    let stderr_reader = thread::spawn(move || {
-        read_bounded_interruptible(stderr, max_output_bytes, stderr_stop)
-    });
+    let stdout_reader = match thread::Builder::new()
+        .name("primo-bwrap-stdout".to_owned())
+        .spawn(move || read_bounded_interruptible(stdout, max_output_bytes, stdout_stop))
+    {
+        Ok(reader) => reader,
+        Err(error) => {
+            terminate_blocked_cgroup(child, cgroup_directory)?;
+            return Err(ExecutionError::Io {
+                stage: "starting Bubblewrap stdout reader",
+                message: error.to_string(),
+            });
+        }
+    };
+    let stderr_reader = match thread::Builder::new()
+        .name("primo-bwrap-stderr".to_owned())
+        .spawn(move || read_bounded_interruptible(stderr, max_output_bytes, stderr_stop))
+    {
+        Ok(reader) => reader,
+        Err(error) => {
+            let cleanup = terminate_blocked_cgroup(child, cgroup_directory);
+            if cleanup.is_err() {
+                stop_readers.store(true, Ordering::Release);
+            }
+            let _ = stdout_reader.join();
+            cleanup?;
+            return Err(ExecutionError::Io {
+                stage: "starting Bubblewrap stderr reader",
+                message: error.to_string(),
+            });
+        }
+    };
 
     let started = Instant::now();
     let status = loop {
@@ -873,7 +898,9 @@ pub(crate) fn supervise_blocked_bubblewrap(
                 child, cgroup_directory, &stop_readers, stdout_reader, stderr_reader,
             )?;
             return Err(ExecutionError::TimedOut {
-                seconds: timeout.as_secs(),
+                seconds: timeout
+                    .as_secs()
+                    .saturating_add(u64::from(timeout.subsec_nanos() > 0)),
             });
         }
         thread::sleep(Duration::from_millis(20));
@@ -2087,6 +2114,24 @@ mod tests {
             ))
         ));
         assert!(!marker.exists(), "payload must not pass the closed barrier");
+    }
+
+    #[test]
+    fn interruptible_output_reader_retains_only_the_limit() {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (captured, truncated) =
+            read_bounded_interruptible(std::io::Cursor::new(b"abcdefgh"), 3, stop).unwrap();
+        assert_eq!(captured, b"abc");
+        assert!(truncated);
+    }
+
+    #[test]
+    fn interruptible_output_reader_can_stop_without_waiting_for_eof() {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (captured, truncated) =
+            read_bounded_interruptible(std::io::Cursor::new(b"abcdefgh"), 3, stop).unwrap();
+        assert!(captured.is_empty());
+        assert!(truncated);
     }
 
     #[test]
