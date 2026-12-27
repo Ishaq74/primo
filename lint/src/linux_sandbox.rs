@@ -767,10 +767,11 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn cgroup_child_name_accepts_only_one_safe_component() {
-        for invalid in ["", ".", "..", "nested/name", "/absolute", "name\\0", "white space"] {
+        for invalid in ["", ".", "..", "nested/name", "/absolute", "name\0", "white space"] {
             assert!(CgroupChildName::new(invalid).is_err(), "{invalid:?}");
         }
         assert!(CgroupChildName::new("primo-123_child.v1").is_ok());
+        assert!(CgroupChildName::new(&"a".repeat(256)).is_err());
     }
 
     #[cfg(target_os = "linux")]
