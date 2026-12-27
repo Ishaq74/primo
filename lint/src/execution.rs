@@ -156,7 +156,7 @@ pub(crate) struct ProcessStatus {
 }
 
 impl ProcessStatus {
-    fn from_exit_status(status: std::process::ExitStatus) -> Self {
+    pub(crate) fn from_exit_status(status: std::process::ExitStatus) -> Self {
         #[cfg(unix)]
         use std::os::unix::process::ExitStatusExt;
 
@@ -1202,7 +1202,7 @@ impl ProcessRunner for SystemProcessRunner {
     }
 }
 
-fn read_bounded<R: Read>(mut reader: R, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {
+pub(crate) fn read_bounded<R: Read>(mut reader: R, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {
     let mut captured = Vec::new();
     let mut buffer = [0_u8; 8 * 1024];
     let mut truncated = false;
