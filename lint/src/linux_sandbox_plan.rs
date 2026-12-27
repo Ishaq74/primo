@@ -389,6 +389,37 @@ mod tests {
     }
 
     #[test]
+    fn mount_plan_accepts_a_handle_from_the_existing_workspace() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("marker"), "workspace").unwrap();
+
+        let workspace = Workspace::open(directory.path()).unwrap();
+        let source_path = workspace.canonical_root_path().to_path_buf();
+        let handle = workspace
+            .open_unix_directory_relative(Path::new(""))
+            .unwrap();
+
+        let mut plan = MountPlan::default();
+        plan.add_pinned(
+            &source_path,
+            handle,
+            Path::new("/workspace"),
+            MountAccess::ReadOnly,
+        )
+        .unwrap();
+
+        let mut marker = Workspace::open_unix_child(
+            plan.mounts()[0].source_handle(),
+            OsStr::new("marker"),
+            false,
+        )
+        .unwrap();
+        let mut contents = String::new();
+        marker.read_to_string(&mut contents).unwrap();
+        assert_eq!(contents, "workspace");
+    }
+
+    #[test]
     fn pinned_workspace_handle_must_still_match_its_source_path() {
         let parent = tempfile::tempdir().unwrap();
         let source = parent.path().join("workspace");
