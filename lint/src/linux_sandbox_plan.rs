@@ -409,15 +409,10 @@ mod tests {
         fs::write(directory.path().join("marker"), "workspace").unwrap();
 
         let workspace = Workspace::open(directory.path()).unwrap();
-        let source_path = workspace.canonical_root_path().to_path_buf();
-        let handle = workspace
-            .open_unix_directory_relative(Path::new(""))
-            .unwrap();
-
         let mut plan = MountPlan::default();
-        plan.add_pinned(
-            &source_path,
-            handle,
+        plan.add_workspace_directory(
+            &workspace,
+            Path::new(""),
             Path::new("/workspace"),
             MountAccess::ReadOnly,
         )
