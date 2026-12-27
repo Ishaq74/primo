@@ -2466,6 +2466,32 @@ mod tests {
     }
 
     #[test]
+    fn blocked_launcher_rejects_caller_supplied_bind_fd_options() {
+        let directory = tempdir().unwrap();
+        let cgroup = File::open(directory.path()).unwrap();
+        let executable = Path::new("/bin/true");
+
+        for arguments in [
+            vec![
+                std::ffi::OsString::from("--bind-fd"),
+                std::ffi::OsString::from("9"),
+                std::ffi::OsString::from("/workspace"),
+            ],
+            vec![std::ffi::OsString::from("--ro-bind-fd=9")],
+        ] {
+            assert!(matches!(
+                spawn_blocked_bubblewrap(
+                    executable,
+                    &MountPlan::default(),
+                    &arguments,
+                    &cgroup,
+                ),
+                Err(CgroupBlockedLaunchError::CallerOwnsBindFd)
+            ));
+        }
+    }
+
+    #[test]
     fn blocked_launcher_is_killed_without_release_when_cgroup_placement_fails() {
         use std::os::unix::fs::PermissionsExt;
 
