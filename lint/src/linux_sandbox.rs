@@ -1475,4 +1475,25 @@ mod tests {
             ""
         );
     }
+
+    #[test]
+    fn cgroup_process_list_parser_returns_pids_and_rejects_invalid_entries() {
+        let pids = parse_cgroup_process_ids("123\\n456\\n").unwrap();
+        assert_eq!(pids.len(), 2);
+        assert!(pids.contains(&123));
+        assert!(pids.contains(&456));
+        assert!(matches!(
+            parse_cgroup_process_ids("123\\n0\\n"),
+            Err(CgroupControllerReadinessError::InvalidProcessId(_))
+        ));
+    }
+
+    #[test]
+    fn process_placement_rejects_zero_pid_before_touching_cgroupfs() {
+        let directory = tempdir().unwrap();
+        assert!(matches!(
+            place_blocked_process_in_cgroup(&File::open(directory.path()).unwrap(), 0),
+            Err(CgroupProcessPlacementError::InvalidProcessId)
+        ));
+    }
 }
