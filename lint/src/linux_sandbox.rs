@@ -2693,7 +2693,7 @@ fn is_blocked_on_bubblewrap_barrier(contents: &str) -> bool {
 }
 
 fn wait_for_bubblewrap_barrier(child_pid: u32) -> Result<(), CgroupBlockedLaunchError> {
-    const BARRIER_TIMEOUT: Duration = Duration::from_secs(5);
+    const BARRIER_TIMEOUT: Duration = Duration::from_secs(15);
     let path = PathBuf::from(format!("/proc/{child_pid}/syscall"));
     let deadline = std::time::Instant::now() + BARRIER_TIMEOUT;
 
