@@ -397,8 +397,7 @@ pub(crate) struct CgroupControllerReadiness {    cgroup_type: String,
 impl CgroupControllerReadiness {
     pub(crate) fn process_count(&self) -> usize { self.process_count }
 
-    /// Point-in-time preflight only; the kernel rechecks this when controls are written.
-    pub(crate) fn may_enable_required_controllers(&self) -> bool {
+    /// Point-in-time preflight only; the kernel rechecks this when controls are written.    pub(crate) fn may_enable_required_controllers(&self) -> bool {
         self.cgroup_type == "domain"
             && self.process_count == 0
             && REQUIRED_CONTROLLERS.iter().all(|name| self.available_controllers.contains(*name))
@@ -797,8 +796,7 @@ pub(crate) fn spawn_blocked_bubblewrap(
         Some(stdin) => stdin.write_all(&[0]),
         None => Err(io::Error::new(
             io::ErrorKind::BrokenPipe,
-            "Bubblewrap barrier stdin was not created",
-        )),
+            "Bubblewrap barrier stdin was not created",        )),
     };
     if let Err(source) = release {
         let _ = child.kill();
@@ -1197,8 +1195,7 @@ pub(crate) fn move_process_to_cgroup(
         return Err(CgroupProcessPlacementError::NotCgroup2);
     }
 
-    let path = PathBuf::from("cgroup.procs");
-    let control = std::ffi::CString::new("cgroup.procs")
+    let path = PathBuf::from("cgroup.procs");    let control = std::ffi::CString::new("cgroup.procs")
         .expect("static control name contains no NUL");
     let command = format!("{process_id}\n");
     // SAFETY: directory is borrowed and the fixed control name is NUL-terminated.
@@ -1597,8 +1594,7 @@ fn read_cgroup_control(
     name: &'static str,
 ) -> Result<String, CgroupLimitVerificationError> {
     let path = PathBuf::from(name);
-    let name = std::ffi::CString::new(name).expect("static control names contain no NUL");
-    // SAFETY: the directory descriptor is borrowed for this call and the C string
+    let name = std::ffi::CString::new(name).expect("static control names contain no NUL");    // SAFETY: the directory descriptor is borrowed for this call and the C string
     // is NUL-terminated. A successful descriptor is immediately owned by File.
     let descriptor = unsafe {
         libc::openat(
@@ -1924,7 +1920,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn child_creation_cleans_up_when_parent_is_not_cgroup2() {
+    fn child_creation_refuses_non_cgroup_parent_before_mutation() {
         let parent = tempdir().unwrap();
         let parent_handle = File::open(parent.path()).unwrap();
         let name = CgroupChildName::new("sandbox-test").unwrap();
@@ -1997,8 +1993,7 @@ mod tests {
             max_disk_bytes: 987_654,
         };
         let plan = CgroupLimitPlan::from_resource_limits(limits);
-        let directory = tempdir().unwrap();
-        fs::write(directory.path().join("memory.max"), "123456\n").unwrap();
+        let directory = tempdir().unwrap();        fs::write(directory.path().join("memory.max"), "123456\n").unwrap();
         fs::write(directory.path().join("pids.max"), "7\n").unwrap();
         plan.verify_readback(&File::open(directory.path()).unwrap()).unwrap();
     }
