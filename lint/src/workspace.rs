@@ -1183,7 +1183,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn temporary_cleanup_refuses_to_unlink_a_replaced_entry() {
-        use std::{ffi::CString, os::fd::AsRawFd};
+        use std::ffi::CString;
 
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(".primo-fix-temp");
@@ -1200,7 +1200,6 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
         assert_eq!(fs::read_to_string(path).unwrap(), "concurrent replacement");
         assert_eq!(fs::read_to_string(moved).unwrap(), "original temporary");
-        assert!(parent.as_raw_fd() >= 0);
     }
 
     #[cfg(unix)]
