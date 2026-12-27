@@ -4337,17 +4337,18 @@ mod tests {
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
 
         let result = spawn_blocked_bubblewrap(
-        let result =     &executable,
-        let result =     &MountPlan::default(),
-        let result =     &[
+            &executable,
+            &MountPlan::default(),
+            &[
                 std::ffi::OsString::from("--unshare-user"),
-            std::ffi::OsString::from("--unshare-pid"),
+                std::ffi::OsString::from("--unshare-pid"),
                 std::ffi::OsString::from("--"),
                 std::ffi::OsString::from("true"),
             ],
-        let result =     NetworkPolicy::Deny,
-        let result =     &File::open(directory.path()).unwrap(),
-        let result = );
+            NetworkPolicy::Deny,
+            ResourceLimits::default(),
+            &File::open(directory.path()).unwrap(),
+        );
         assert!(matches!(
             result,
             Err(CgroupBlockedLaunchError::TeardownUnavailable(
