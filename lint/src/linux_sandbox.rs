@@ -1002,6 +1002,18 @@ fn terminate_and_join_bubblewrap_readers(
         // A failed cgroup kill can leave descendants holding the pipes open.
         // Ask both nonblocking readers to stop before joining them.
         stop_readers.store(true, Ordering::Release);
+    } else {
+        // Normally cgroup.events=populated 0 closes both pipes. Bound the
+        // final drain anyway in case a descriptor was passed outside the tree.
+        let drain_deadline = Instant::now() + Duration::from_secs(1);
+        while (!stdout_reader.is_finished() || !stderr_reader.is_finished())
+            && Instant::now() < drain_deadline
+        {
+            thread::sleep(Duration::from_millis(5));
+        }
+        if !stdout_reader.is_finished() || !stderr_reader.is_finished() {
+            stop_readers.store(true, Ordering::Release);
+        }
     }
     let readers = join_bubblewrap_readers(stdout_reader, stderr_reader);
     cleanup?;
