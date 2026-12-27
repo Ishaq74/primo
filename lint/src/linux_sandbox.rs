@@ -1179,14 +1179,14 @@ pub(crate) fn spawn_blocked_bubblewrap(
         return Err(CgroupBlockedLaunchError::CallerOwnsMounts);
     }
 
+    ensure_mount_sources_have_no_submounts(mount_plan)?;
+    validate_sandbox_cgroup(cgroup_directory)
+        .map_err(CgroupBlockedLaunchError::TeardownUnavailable)?;
+
     let executable_handle = open_trusted_bubblewrap(executable)?;
     let executable_path =
         PathBuf::from(format!("/proc/self/fd/{}", executable_handle.as_raw_fd()));
     let _version = probe_bubblewrap_version(&executable_handle)?;
-
-    ensure_mount_sources_have_no_submounts(mount_plan)?;
-    validate_sandbox_cgroup(cgroup_directory)
-        .map_err(CgroupBlockedLaunchError::TeardownUnavailable)?;
 
     // Bubblewrap has two distinct barriers: the userns barrier holds its
     // monitor before it releases the sandbox child to setup; block-fd holds
