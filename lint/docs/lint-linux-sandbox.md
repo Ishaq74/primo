@@ -290,3 +290,12 @@ Le helper place_blocked_process_in_cgroup écrit le PID du lanceur dans cgroup.p
 Le protocole prévu avec Bubblewrap utilise --block-fd 0 et un stdin relié à un pipe conservé ouvert par le parent. Dans le code Bubblewrap consulté, la lecture de ce descripteur intervient après la configuration des namespaces et l'abandon des privilèges, mais avant le fork du PID 1 et l'exec de la commande. Le parent peut donc lancer Bubblewrap, conserver la barrière fermée, placer le PID retourné par spawn dans le cgroup, vérifier cgroup.procs, puis seulement écrire l'octet qui libère Bubblewrap. --sync-fd n'offre pas cette propriété : il conserve un descripteur ouvert pendant la durée du sandbox, sans bloquer le démarrage.
 
 Précondition impérative : l'appelant doit avoir effectivement lancé un Bubblewrap de confiance avec --block-fd 0, garder le pipe ouvert et ne jamais libérer la barrière avant la réussite du placement et du read-back. Le helper ne peut pas prouver que le processus fourni est réellement bloqué ; son contrat reste donc explicite et doit être encapsulé par le futur lanceur. Si le placement réussit mais que le read-back ou la suite échoue, le processus ne doit pas être libéré et doit être terminé. La validation réelle du protocole nécessite un test d'intégration Linux avec Bubblewrap et un cgroup v2 délégué.
+
+
+### Arrêt du sous-arbre cgroup
+
+Le helper kill_cgroup_processes_and_wait vérifie d'abord le type cgroup v2, écrit la commande "1" dans cgroup.kill en un seul appel write, puis interroge cgroup.events jusqu'à obtenir populated 0 ou atteindre le délai fourni. Le parseur exige exactement un champ populated avec une valeur 0 ou 1. Les ouvertures sont relatives au descripteur conservé et refusent les liens symboliques.
+
+Si cgroup.kill est absent, le helper retourne explicitement Unsupported : il ne prétend pas avoir arrêté l'arbre et n'utilise pas encore de repli par énumération des PID. Si l'écriture réussit mais que la lecture d'état échoue ou expire, l'appelant doit considérer le nettoyage comme non confirmé et ne pas supprimer le cgroup ni annoncer une exécution terminée proprement. Le helper ne supprime pas le répertoire cgroup.
+
+Les tests vérifient le parseur de populated et le refus d'un système de fichiers ordinaire sans écriture. Le comportement positif nécessite encore un cgroup v2 délégué contenant un processus de test ; il faut aussi ajouter le repli sûr pour les noyaux sans cgroup.kill avant de prétendre couvrir toutes les configurations Linux.
