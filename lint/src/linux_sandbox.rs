@@ -23,6 +23,7 @@ use std::{
 
 const REQUIRED_CONTROLLERS: [&str; 2] = ["memory", "pids"];
 const MAX_CGROUP_CONTROL_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_PROC_METADATA_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CgroupV2Probe {
@@ -62,6 +63,7 @@ impl CgroupV2Probe {
 #[derive(Debug)]
 pub(crate) enum CgroupProbeError {
     Io { path: PathBuf, source: io::Error },
+    TooLarge { path: PathBuf, limit: u64 },
     CgroupV2MountNotFound,
     UnifiedCgroupEntryNotFound,
     CgroupPathOutsideMount,
@@ -75,6 +77,11 @@ impl std::fmt::Display for CgroupProbeError {
             Self::Io { path, source } => {
                 write!(formatter, "reading {}: {source}", path.display())
             }
+            Self::TooLarge { path, limit } => write!(
+                formatter,
+                "proc metadata {} exceeds the {limit}-byte read limit",
+                path.display()
+            ),
             Self::CgroupV2MountNotFound => formatter.write_str("no cgroup v2 mount found"),
             Self::UnifiedCgroupEntryNotFound => {
                 formatter.write_str("no unified cgroup v2 entry found in /proc/self/cgroup")
@@ -1719,10 +1726,24 @@ impl std::error::Error for CgroupLimitVerificationError {
 }
 
 fn read_to_string(path: &Path) -> Result<String, CgroupProbeError> {
-    fs::read_to_string(path).map_err(|source| CgroupProbeError::Io {
+    let file = File::open(path).map_err(|source| CgroupProbeError::Io {
         path: path.to_path_buf(),
         source,
-    })
+    })?;
+    let mut contents = String::new();
+    file.take(MAX_PROC_METADATA_BYTES + 1)
+        .read_to_string(&mut contents)
+        .map_err(|source| CgroupProbeError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if contents.len() as u64 > MAX_PROC_METADATA_BYTES {
+        return Err(CgroupProbeError::TooLarge {
+            path: path.to_path_buf(),
+            limit: MAX_PROC_METADATA_BYTES,
+        });
+    }
+    Ok(contents)
 }
 
 fn read_words(path: &Path) -> Result<BTreeSet<String>, CgroupProbeError> {
@@ -1809,6 +1830,24 @@ mod tests {
         fs::write(cgroup_mount.join("cgroup.subtree_control"), "cpu memory pids\n")
             .unwrap();
         (temp, proc_root, cgroup_mount)
+    }
+
+    #[test]
+    fn probe_rejects_oversized_proc_metadata() {
+        let (_temp, proc_root, _mount) = fixture();
+        fs::write(
+            proc_root.join("self/mountinfo"),
+            vec![b' '; (MAX_PROC_METADATA_BYTES + 1) as usize],
+        )
+        .unwrap();
+
+        assert!(matches!(
+            probe_cgroup_v2(&proc_root),
+            Err(CgroupProbeError::TooLarge {
+                limit: MAX_PROC_METADATA_BYTES,
+                ..
+            })
+        ));
     }
 
     #[test]
