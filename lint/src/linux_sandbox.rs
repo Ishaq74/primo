@@ -2187,20 +2187,10 @@ fn mount_options_match_access(options: &str, access: MountAccess) -> bool {
     }
 }
 
-fn verify_child_mount_plan(
-    child_pid: u32,
+fn verify_mountinfo_layout(
+    entries: &[MountInfoEntry],
     mount_plan: &MountPlan,
 ) -> Result<(), CgroupBlockedLaunchError> {
-    if mount_plan.mounts().is_empty() {
-        return Ok(());
-    }
-
-    let mountinfo_path = PathBuf::from(format!("/proc/{child_pid}/mountinfo"));
-    let mountinfo = read_to_string(&mountinfo_path)
-        .map_err(CgroupBlockedLaunchError::MountInfoProbe)?;
-    let entries =
-        parse_mountinfo_entries(&mountinfo).map_err(CgroupBlockedLaunchError::MountInfoProbe)?;
-
     for mount in mount_plan.mounts() {
         let destination = mount.destination();
         let target_entries = entries
@@ -2239,7 +2229,28 @@ fn verify_child_mount_plan(
                 actual: target_entry.mount_options.clone(),
             });
         }
+    }
 
+    Ok(())
+}
+
+fn verify_child_mount_plan(
+    child_pid: u32,
+    mount_plan: &MountPlan,
+) -> Result<(), CgroupBlockedLaunchError> {
+    if mount_plan.mounts().is_empty() {
+        return Ok(());
+    }
+
+    let mountinfo_path = PathBuf::from(format!("/proc/{child_pid}/mountinfo"));
+    let mountinfo = read_to_string(&mountinfo_path)
+        .map_err(CgroupBlockedLaunchError::MountInfoProbe)?;
+    let entries =
+        parse_mountinfo_entries(&mountinfo).map_err(CgroupBlockedLaunchError::MountInfoProbe)?;
+    verify_mountinfo_layout(&entries, mount_plan)?;
+
+    for mount in mount_plan.mounts() {
+        let destination = mount.destination();
         let relative_destination = destination
             .strip_prefix("/")
             .map_err(|_| CgroupBlockedLaunchError::MountDestinationMissing(
@@ -2343,6 +2354,55 @@ mod tests {
         fs::create_dir(&source).unwrap();
 
         assert_eq!(path_for_directory_handle(&handle).unwrap(), renamed);
+    }
+
+    #[test]
+    fn mountinfo_layout_verifier_rejects_missing_nested_and_wrong_access_mounts() {
+        let source = tempfile::tempdir().unwrap();
+        let mut plan = MountPlan::default();
+        plan.add(
+            source.path(),
+            Path::new("/workspace"),
+            MountAccess::ReadOnly,
+        )
+        .unwrap();
+
+        let valid = parse_mountinfo_entries(concat!(
+            "20 1 0:1 / / rw - ext4 /dev/root rw\n",
+            "21 20 0:2 / /workspace ro,relatime - ext4 /dev/workspace rw\n",
+        ))
+        .unwrap();
+        assert!(verify_mountinfo_layout(&valid, &plan).is_ok());
+
+        let missing = parse_mountinfo_entries(
+            "20 1 0:1 / / rw - ext4 /dev/root rw\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            verify_mountinfo_layout(&missing, &plan),
+            Err(CgroupBlockedLaunchError::MountDestinationMissing(_))
+        ));
+
+        let nested = parse_mountinfo_entries(concat!(
+            "20 1 0:1 / / rw - ext4 /dev/root rw\n",
+            "21 20 0:2 / /workspace ro,relatime - ext4 /dev/workspace rw\n",
+            "22 21 0:3 / /workspace/cache rw - tmpfs tmpfs rw\n",
+        ))
+        .unwrap();
+        assert!(matches!(
+            verify_mountinfo_layout(&nested, &plan),
+            Err(CgroupBlockedLaunchError::NestedSandboxMounts { .. })
+        ));
+
+        let wrong_access = parse_mountinfo_entries(concat!(
+            "20 1 0:1 / / rw - ext4 /dev/root rw\n",
+            "21 20 0:2 / /workspace rw,relatime - ext4 /dev/workspace rw\n",
+        ))
+        .unwrap();
+        assert!(matches!(
+            verify_mountinfo_layout(&wrong_access, &plan),
+            Err(CgroupBlockedLaunchError::MountAccessMismatch { .. })
+        ));
     }
 
     #[test]
