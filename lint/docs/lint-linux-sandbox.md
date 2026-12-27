@@ -426,9 +426,23 @@ Tests requis avant intégration au lanceur :
 - un test négatif vérifie qu'une version sans `--bind-fd`, un FD invalide ou
   un échec de vérification du montage interdit tout lancement Cargo.
 
-Aucun protocole de transmission n'est encore intégré au backend. La méthode
-Workspace actuelle conserve les handles et les marque `CLOEXEC` ; elle ne
-les rend pas héritables. Le futur lanceur devra encapsuler l'héritage dans un
-helper dédié, avec des tests sur le vrai Bubblewrap retenu. Tant que ce contrat
-n'est pas réalisé et testé, `MountPlan` reste un plan de validation de chemins,
-pas une frontière de montage sécurisée.
+Le lanceur `spawn_blocked_bubblewrap` accepte maintenant une liste explicite
+de `File` à hériter. Avant le spawn, il vérifie que chaque handle désigne un
+répertoire, que son FD n'est pas 0/1/2, qu'il n'est pas fourni deux fois et
+qu'il est encore `CLOEXEC` dans le parent. Dans le `pre_exec` du seul enfant,
+il retire `FD_CLOEXEC` uniquement pour cette liste. Le parent ne modifie donc
+jamais les flags de ses propres handles ; les autres descripteurs ne sont pas
+rendus héritables par ce helper. Une erreur de validation refuse le spawn.
+
+Les tests unitaires ajoutés vérifient que le processus enfant peut consulter le
+répertoire via `/proc/self/fd/N` après exec, que le FD parent reste `CLOEXEC`,
+que les fichiers ordinaires sont refusés et qu'un handle déjà non-`CLOEXEC`
+est refusé. Ils testent le protocole d'héritage, pas encore un montage réel.
+
+Ce helper n'est pas encore alimenté par les handles de `Workspace` : le pont
+entre `Workspace::open_unix_directory_relative`, la construction des arguments
+`--bind-fd`/`--ro-bind-fd` et le lancement Bubblewrap reste à implémenter.
+Il manque également le test d'intégration avec le vrai Bubblewrap 0.12+ qui
+remplace le chemin source après ouverture et vérifie l'objet effectivement monté.
+Tant que ce pont et ce test ne sont pas réalisés, `MountPlan` reste un plan de
+validation de chemins, pas une frontière de montage sécurisée.
