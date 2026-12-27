@@ -442,6 +442,37 @@ impl CgroupLimitPlan {
         }
     }
 
+    /// Apply exact memory/PID limits, then verify the kernel read-back.
+    ///
+    /// The directory must be a newly created, empty child cgroup whose parent
+    /// delegation and controller availability were established by the caller.
+    /// This does not activate controllers, move processes, or launch children.
+    pub(crate) fn apply_and_verify(
+        &self,
+        cgroup_directory: &File,
+    ) -> Result<(), CgroupLimitApplyError> {
+        let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
+        // SAFETY: fstatfs initializes the structure on success.
+        if unsafe { libc::fstatfs(cgroup_directory.as_raw_fd(), filesystem.as_mut_ptr()) } != 0 {
+            return Err(CgroupLimitApplyError::Io {
+                path: PathBuf::from("."),
+                source: io::Error::last_os_error(),
+            });
+        }
+        // SAFETY: fstatfs succeeded and initialized the structure.
+        let filesystem = unsafe { filesystem.assume_init() };
+        const CGROUP2_SUPER_MAGIC: libc::c_long = 0x6367_7270;
+        if filesystem.f_type as libc::c_long != CGROUP2_SUPER_MAGIC {
+            return Err(CgroupLimitApplyError::NotCgroup2);
+        }
+
+        for setting in &self.settings {
+            write_cgroup_control(cgroup_directory, setting.file, setting.expected)?;
+        }
+        self.verify_readback(cgroup_directory)
+            .map_err(CgroupLimitApplyError::Verification)
+    }
+
     /// Verify values through an already-open cgroup directory handle.
     ///
     /// Control-file lookup is anchored to that handle and rejects symlinks.
@@ -468,6 +499,62 @@ impl CgroupLimitPlan {
             }
         }
         Ok(())
+    }
+}
+
+/// Write one complete command to a fixed cgroup control file.
+fn write_cgroup_control(
+    directory: &File,
+    name: &'static str,
+    value: u64,
+) -> Result<(), CgroupLimitApplyError> {
+    let path = PathBuf::from(name);
+    let name = std::ffi::CString::new(name).expect("static control names contain no NUL");
+    let command = format!("{value}\\n");
+    // SAFETY: the directory descriptor is borrowed and the fixed control name
+    // is NUL-terminated. O_NOFOLLOW prevents a symlink redirection.
+    let descriptor = unsafe {
+        libc::openat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_WRONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+        )
+    };
+    if descriptor < 0 {
+        return Err(CgroupLimitApplyError::Io {
+            path,
+            source: io::Error::last_os_error(),
+        });
+    }
+    // SAFETY: openat returned a new descriptor, transferred exactly once.
+    let file = unsafe { File::from_raw_fd(descriptor) };
+    loop {
+        // Use one write syscall for the cgroup command. Retrying is permitted
+        // only for EINTR; splitting a command across writes is not assumed safe.
+        let written = unsafe {
+            libc::write(
+                file.as_raw_fd(),
+                command.as_ptr().cast(),
+                command.len(),
+            )
+        };
+        if written < 0 {
+            let source = io::Error::last_os_error();
+            if source.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(CgroupLimitApplyError::Io { path, source });
+        }
+        if written as usize != command.len() {
+            return Err(CgroupLimitApplyError::Io {
+                path,
+                source: io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "cgroup control accepted only a partial command",
+                ),
+            });
+        }
+        return Ok(());
     }
 }
 
@@ -500,6 +587,35 @@ fn read_cgroup_control(
     file.read_to_string(&mut contents)
         .map_err(|source| CgroupLimitVerificationError::Io { path, source })?;
     Ok(contents)
+}
+
+#[derive(Debug)]
+pub(crate) enum CgroupLimitApplyError {
+    NotCgroup2,
+    Io { path: PathBuf, source: io::Error },
+    Verification(CgroupLimitVerificationError),
+}
+
+impl std::fmt::Display for CgroupLimitApplyError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotCgroup2 => formatter.write_str("limit target is not on cgroup v2"),
+            Self::Io { path, source } => {
+                write!(formatter, "writing cgroup control {}: {source}", path.display())
+            }
+            Self::Verification(source) => write!(formatter, "verifying cgroup limits: {source}"),
+        }
+    }
+}
+
+impl std::error::Error for CgroupLimitApplyError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            Self::Verification(source) => Some(source),
+            Self::NotCgroup2 => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -818,6 +934,26 @@ mod tests {
         assert!(access.process_membership());
         assert_eq!(fs::read(&subtree).unwrap(), before_subtree);
         assert_eq!(fs::read(&processes).unwrap(), before_processes);
+    }
+
+    #[test]
+    fn applying_limits_refuses_non_cgroup_filesystem_before_writing() {
+        let limits = crate::security::ResourceLimits {
+            max_memory_bytes: 4096,
+            max_processes: 9,
+            ..crate::security::ResourceLimits::default()
+        };
+        let plan = CgroupLimitPlan::from_resource_limits(limits);
+        let directory = tempdir().unwrap();
+        fs::write(directory.path().join("memory.max"), "keep").unwrap();
+        fs::write(directory.path().join("pids.max"), "safe").unwrap();
+
+        assert!(matches!(
+            plan.apply_and_verify(&File::open(directory.path()).unwrap()),
+            Err(CgroupLimitApplyError::NotCgroup2)
+        ));
+        assert_eq!(fs::read(directory.path().join("memory.max")).unwrap(), b"keep");
+        assert_eq!(fs::read(directory.path().join("pids.max")).unwrap(), b"safe");
     }
 
     #[test]
