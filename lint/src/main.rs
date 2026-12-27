@@ -250,7 +250,7 @@ fn run_sandbox_watchdog_loop(
 
 #[cfg(target_os = "linux")]
 fn kill_cgroup_from_fd(descriptor: std::os::fd::RawFd) -> std::io::Result<()> {
-    let command = b"1\\n";
+    let command = b"1\n";
     loop {
         // SAFETY: command is a valid buffer and descriptor is the validated
         // cgroup.kill file descriptor.
