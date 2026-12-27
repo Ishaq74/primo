@@ -757,6 +757,44 @@ fn require_cgroup_kill_control(
     Ok(())
 }
 
+fn configure_inherited_directories(
+    command: &mut Command,
+    directories: &[File],
+) -> Result<(), CgroupBlockedLaunchError> {
+    let descriptors = validate_inherited_directories(directories)?;
+    if descriptors.is_empty() {
+        return Ok(());
+    }
+
+    use std::os::unix::process::CommandExt;
+
+    // The parent keeps every File alive. Only the post-fork child clears
+    // FD_CLOEXEC, and only for this explicit allowlist.
+    // SAFETY: the pre-exec closure only calls fcntl on descriptors retained
+    // by directories. It performs no allocation, locking, or interaction
+    // with Rust-owned shared state after fork.
+    unsafe {
+        command.pre_exec(move || {
+            for descriptor in &descriptors {
+                let flags = libc::fcntl(*descriptor, libc::F_GETFD);
+                if flags < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::fcntl(
+                    *descriptor,
+                    libc::F_SETFD,
+                    flags & !libc::FD_CLOEXEC,
+                ) < 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    Ok(())
+}
+
 fn validate_inherited_directories(directories: &[File]) -> Result<Vec<RawFd>, CgroupBlockedLaunchError> {
     let mut descriptors = Vec::with_capacity(directories.len());
     let mut seen = BTreeSet::new();
@@ -817,8 +855,6 @@ pub(crate) fn spawn_blocked_bubblewrap(
         return Err(CgroupBlockedLaunchError::CallerOwnsBlockFd);
     }
 
-    let inherited_descriptors = validate_inherited_directories(inherited_directories)?;
-
     require_cgroup_kill_control(cgroup_directory)
         .map_err(CgroupBlockedLaunchError::TeardownUnavailable)?;
 
@@ -835,35 +871,7 @@ pub(crate) fn spawn_blocked_bubblewrap(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    if !inherited_descriptors.is_empty() {
-        use std::os::unix::process::CommandExt;
-
-        // The parent keeps every File alive. Only the post-fork child clears
-        // FD_CLOEXEC, and only for this explicit allowlist.
-        let descriptors = inherited_descriptors;
-        // SAFETY: the pre-exec closure only calls fcntl on descriptors retained
-        // by inherited_directories. It performs no allocation, locking, or
-        // interaction with Rust-owned shared state after fork.
-        unsafe {
-            command.pre_exec(move || {
-                for descriptor in &descriptors {
-                    let flags = libc::fcntl(*descriptor, libc::F_GETFD);
-                    if flags < 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    if libc::fcntl(
-                        *descriptor,
-                        libc::F_SETFD,
-                        flags & !libc::FD_CLOEXEC,
-                    ) < 0
-                    {
-                        return Err(io::Error::last_os_error());
-                    }
-                }
-                Ok(())
-            });
-        }
-    }
+    configure_inherited_directories(&mut command, inherited_directories)?;
 
     let mut child = command.spawn().map_err(CgroupBlockedLaunchError::Spawn)?;
     let placement = move_process_to_cgroup(cgroup_directory, child.id());
@@ -2386,32 +2394,7 @@ mod tests {
             .arg(format!("test -d /proc/self/fd/{descriptor}"))
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let inherited = validate_inherited_directories(std::slice::from_ref(&handle)).unwrap();
-        assert_eq!(inherited, vec![descriptor]);
-
-        use std::os::unix::process::CommandExt;
-        let descriptors = inherited;
-        // SAFETY: the closure only uses fcntl on the live descriptor retained
-        // by handle, and performs no allocation or locking after fork.
-        unsafe {
-            command.pre_exec(move || {
-                for descriptor in &descriptors {
-                    let flags = libc::fcntl(*descriptor, libc::F_GETFD);
-                    if flags < 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    if libc::fcntl(
-                        *descriptor,
-                        libc::F_SETFD,
-                        flags & !libc::FD_CLOEXEC,
-                    ) < 0
-                    {
-                        return Err(io::Error::last_os_error());
-                    }
-                }
-                Ok(())
-            });
-        }
+        configure_inherited_directories(&mut command, std::slice::from_ref(&handle)).unwrap();
 
         let status = command.status().unwrap();
         assert!(status.success(), "selected directory FD was not inherited");
