@@ -118,8 +118,8 @@ impl LintEngine {
         // First try to pin the requested target itself as the workspace root.
         // A regular file is not a valid root, so in that case pin its parent and
         // verify the file entry relative to that retained directory handle.
-        let (workspace, scan_root) = match Workspace::open(&request.target) {
-            Ok(workspace) => (workspace, request.target.clone()),
+        let workspace = match Workspace::open(&request.target) {
+            Ok(workspace) => workspace,
             Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
                 let scan_root = request
                     .target
@@ -140,7 +140,7 @@ impl LintEngine {
                 if !exists {
                     return Err(LintError::InvalidTarget(request.target));
                 }
-                (workspace, scan_root)
+                workspace
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Err(LintError::InvalidTarget(request.target));
