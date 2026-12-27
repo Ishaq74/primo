@@ -2660,6 +2660,26 @@ mod tests {
     }
 
     #[test]
+    fn blocked_launcher_rejects_path_based_mounts_outside_the_plan() {
+        let directory = tempdir().unwrap();
+        let cgroup = File::open(directory.path()).unwrap();
+        let executable = Path::new("/bin/true");
+
+        for option in ["--bind", "--ro-bind", "--dev-bind", "--ro-dev-bind", "--file"] {
+            let arguments = vec![std::ffi::OsString::from(option)];
+            assert!(matches!(
+                spawn_blocked_bubblewrap(
+                    executable,
+                    &MountPlan::default(),
+                    &arguments,
+                    &cgroup,
+                ),
+                Err(CgroupBlockedLaunchError::CallerOwnsMounts)
+            ));
+        }
+    }
+
+    #[test]
     fn blocked_launcher_is_killed_without_release_when_cgroup_placement_fails() {
         use std::os::unix::fs::PermissionsExt;
 
