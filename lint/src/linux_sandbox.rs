@@ -371,7 +371,7 @@ pub(crate) enum CgroupChildCreateError {
 impl std::fmt::Display for CgroupChildCreateError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotCgroup2 => formatter.write_str("created child is not on cgroup v2"),
+            Self::NotCgroup2 => formatter.write_str("parent directory is not on cgroup v2"),
             Self::Io(source) => write!(formatter, "creating cgroup child: {source}"),
         }
     }
@@ -1647,7 +1647,6 @@ impl std::fmt::Display for CgroupLimitApplyError {
         }
     }
 }
-
 impl std::error::Error for CgroupLimitApplyError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
