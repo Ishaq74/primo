@@ -987,13 +987,31 @@ fn create_backup_directory(path: &Path) -> std::io::Result<PathBuf> {
 }
 
 #[cfg(not(unix))]
-fn cleanup_prepared_fixes(files: &[PreparedFix]) {
+fn cleanup_prepared_fixes(files: &[PreparedFix]) -> Vec<String> {
+    let mut failures = Vec::new();
     for file in files {
-        let _ = fs::remove_file(&file.temporary_path);
-        if fs::read_dir(&file.backup_directory).is_ok_and(|mut entries| entries.next().is_none()) {
-            let _ = fs::remove_dir(&file.backup_directory);
+        match fs::remove_file(&file.temporary_path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => failures.push(format!("cannot remove temporary file {}: {error}", file.temporary_path.display())),
+        }
+        match fs::read_dir(&file.backup_directory) {
+            Ok(mut entries) if entries.next().is_none() => {
+                if let Err(error) = fs::remove_dir(&file.backup_directory) {
+                    failures.push(format!("cannot remove empty backup directory {}: {error}", file.backup_directory.display()));
+                }
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => failures.push(format!("cannot inspect backup directory {}: {error}", file.backup_directory.display())),
         }
     }
+    failures
+}
+
+#[cfg(not(unix))]
+fn format_cleanup_failures(failures: &[String]) -> String {
+    if failures.is_empty() { String::new() } else { format!("; cleanup incomplete: {}", failures.join("; ")) }
 }
 
 #[cfg(not(unix))]
@@ -1080,52 +1098,58 @@ where
         let current_content = match fs::read_to_string(&path) {
             Ok(content) => content,
             Err(error) => {
-                cleanup_prepared_fixes(&prepared);
+                let cleanup_failures = cleanup_prepared_fixes(&prepared);
                 return Err(LintError::FixApplication(format!(
-                    "cannot re-read {} before staging: {error}",
-                    path.display()
+                    "cannot re-read {} before staging: {error}{}",
+                    path.display(),
+                    format_cleanup_failures(&cleanup_failures)
                 )));
             }
         };
         if current_content != original_content {
-            cleanup_prepared_fixes(&prepared);
+            let cleanup_failures = cleanup_prepared_fixes(&prepared);
             return Err(LintError::FixApplication(format!(
-                "source changed while fixes were being prepared: {}",
-                path.display()
+                "source changed while fixes were being prepared: {}{}",
+                path.display(),
+                format_cleanup_failures(&cleanup_failures)
             )));
         }
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) => {
-                cleanup_prepared_fixes(&prepared);
+                let cleanup_failures = cleanup_prepared_fixes(&prepared);
                 return Err(LintError::FixApplication(format!(
-                    "cannot inspect {}: {error}",
-                    path.display()
+                    "cannot inspect {}: {error}{}",
+                    path.display(),
+                    format_cleanup_failures(&cleanup_failures)
                 )));
             }
         };
         if metadata.file_type().is_symlink() || !metadata.is_file() {
-            cleanup_prepared_fixes(&prepared);
+            let cleanup_failures = cleanup_prepared_fixes(&prepared);
             return Err(LintError::FixApplication(format!(
-                "refusing to replace a non-regular file: {}",
-                path.display()
+                "refusing to replace a non-regular file: {}{}",
+                path.display(),
+                format_cleanup_failures(&cleanup_failures)
             )));
         }
         if metadata.permissions().readonly() {
-            cleanup_prepared_fixes(&prepared);
+            let cleanup_failures = cleanup_prepared_fixes(&prepared);
             return Err(LintError::FixApplication(format!(
-                "refusing to apply an automatic fix to a read-only file: {}",
-                path.display()
+                "refusing to apply an automatic fix to a read-only file: {}{}",
+                path.display(),
+                format_cleanup_failures(&cleanup_failures)
             )));
         }
 
         let temporary_path = match create_temporary_file(&path, &content, metadata.permissions()) {
             Ok(path) => path,
             Err(error) => {
-                cleanup_prepared_fixes(&prepared);
+                let cleanup_failures = cleanup_prepared_fixes(&prepared);
                 return Err(LintError::FixApplication(format!(
-                    "cannot stage {}: {error}",
-                    path.display()
+                    "cannot stage {}: {error}{}",
+                    path.display(),
+                    format_cleanup_failures(&cleanup_failures)
                 )));
             }
         };
@@ -1133,7 +1157,7 @@ where
             Ok(directory) => directory,
             Err(error) => {
                 let _ = fs::remove_file(&temporary_path);
-                cleanup_prepared_fixes(&prepared);
+                let cleanup_failures = cleanup_prepared_fixes(&prepared);
                 return Err(LintError::FixApplication(format!(
                     "cannot prepare rollback for {}: {error}",
                     path.display()
@@ -1163,31 +1187,34 @@ where
             Ok(content) => content,
             Err(error) => {
                 let rollback_failures = rollback_prepared_fixes(&mut prepared[..index]);
-                cleanup_prepared_fixes(&prepared);
+                let cleanup_failures = cleanup_prepared_fixes(&prepared);
                 return Err(LintError::FixApplication(format!(
-                    "cannot re-read {} before replacement: {error}{}",
+                    "cannot re-read {} before replacement: {error}{}{}",
                     path.display(),
-                    format_rollback_failures(&rollback_failures)
+                    format_rollback_failures(&rollback_failures),
+                    format_cleanup_failures(&cleanup_failures)
                 )));
             }
         };
         if current_content != expected_content {
             let rollback_failures = rollback_prepared_fixes(&mut prepared[..index]);
-            cleanup_prepared_fixes(&prepared);
+            let cleanup_failures = cleanup_prepared_fixes(&prepared);
             return Err(LintError::FixApplication(format!(
-                "source changed immediately before replacement: {}{}",
+                "source changed immediately before replacement: {}{}{}",
                 path.display(),
-                format_rollback_failures(&rollback_failures)
+                format_rollback_failures(&rollback_failures),
+                format_cleanup_failures(&cleanup_failures)
             )));
         }
 
         if let Err(error) = fs::rename(&path, &backup_path) {
             let rollback_failures = rollback_prepared_fixes(&mut prepared[..index]);
-            cleanup_prepared_fixes(&prepared);
+            let cleanup_failures = cleanup_prepared_fixes(&prepared);
             return Err(LintError::FixApplication(format!(
-                "cannot back up {}: {error}{}",
+                "cannot back up {}: {error}{}{}",
                 path.display(),
-                format_rollback_failures(&rollback_failures)
+                format_rollback_failures(&rollback_failures),
+                format_cleanup_failures(&cleanup_failures)
             )));
         }
         prepared[index].original_backed_up = true;
@@ -1200,7 +1227,7 @@ where
                 prepared[index].original_backed_up = false;
             }
             let rollback_failures = rollback_prepared_fixes(&mut prepared[..index]);
-            cleanup_prepared_fixes(&prepared);
+            let cleanup_failures = cleanup_prepared_fixes(&prepared);
             let current_restore_message = restore_current
                 .err()
                 .map(|restore| {
@@ -1451,7 +1478,7 @@ mod fix_transaction_tests {
 
         assert!(rollback_prepared_fixes(&mut prepared).is_empty());
         assert_eq!(fs::read_to_string(path).unwrap(), "original");
-        cleanup_prepared_fixes(&prepared);
+        assert!(cleanup_prepared_fixes(&prepared).is_empty());
         assert!(!backup_directory.exists());
     }
 
