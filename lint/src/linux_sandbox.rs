@@ -4438,6 +4438,20 @@ mod tests {
     }
 
     #[test]
+    fn failed_activation_rollback_retains_a_retryable_residual_lease() {
+        let error = CgroupControllerActivationError::Rollback {
+            cause: Box::new(CgroupControllerActivationError::Verification),
+            failures: vec![CgroupControllerActivationError::RollbackVerification(
+                "memory".to_owned(),
+            )],
+            remaining: vec!["memory"],
+        };
+
+        let lease = error.residual_lease().unwrap();
+        assert_eq!(lease.activated, vec!["memory"]);
+    }
+
+    #[test]
     fn controller_lease_releases_only_owned_controllers_in_reverse_order() {
         let enabled = BTreeSet::from([
             "cpu".to_owned(),
