@@ -634,7 +634,7 @@ mod recovery_manifest_tests {
         let backup_root = recovery_root.path().join("files");
         fs::create_dir(&backup_root).unwrap();
 
-        let filename = std::ffi::OsString::from_vec(b"source-\\xff.rs".to_vec());
+        let filename = std::ffi::OsString::from_vec(b"source-\xff.rs".to_vec());
         let source_path = workspace_root.path().join(filename);
         fs::write(&source_path, "original").unwrap();
         let workspace = Workspace::open(workspace_root.path()).unwrap();
@@ -652,8 +652,8 @@ mod recovery_manifest_tests {
 
         let manifest = fs::read_to_string(recovery_root.path().join("manifest.tsv")).unwrap();
         let encoded = encode_recovery_path(&relative);
-        assert!(manifest.starts_with("PRIMO_FIX_RECOVERY\\t1\\n"));
-        assert!(manifest.contains(&format!("file\\t{encoded}\\t{encoded}\\t8")));
+        assert!(manifest.starts_with("PRIMO_FIX_RECOVERY\t1\n"));
+        assert!(manifest.contains(&format!("file\t{encoded}\t{encoded}\t8")));
     }
 }
 
