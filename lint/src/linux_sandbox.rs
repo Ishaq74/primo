@@ -302,9 +302,7 @@ pub(crate) fn create_cgroup_child(
         )
     };
     if descriptor < 0 {
-        let source = io::Error::last_os_error();
-        remove_cgroup_child(parent, name);
-        return Err(CgroupChildCreateError::Io(source));
+        return Err(CgroupChildCreateError::Io(io::Error::last_os_error()));
     }
 
     // SAFETY: openat returned a new descriptor, transferred exactly once.
@@ -314,7 +312,6 @@ pub(crate) fn create_cgroup_child(
     if unsafe { libc::fstatfs(child.as_raw_fd(), filesystem.as_mut_ptr()) } != 0 {
         let source = io::Error::last_os_error();
         drop(child);
-        remove_cgroup_child(parent, name);
         return Err(CgroupChildCreateError::Io(source));
     }
     // SAFETY: fstatfs succeeded and initialized the structure.
@@ -322,17 +319,11 @@ pub(crate) fn create_cgroup_child(
     const CGROUP2_SUPER_MAGIC: libc::c_long = 0x6367_7270;
     if filesystem.f_type as libc::c_long != CGROUP2_SUPER_MAGIC {
         drop(child);
-        remove_cgroup_child(parent, name);
         return Err(CgroupChildCreateError::NotCgroup2);
     }
     Ok(child)
 }
 
-fn remove_cgroup_child(parent: &File, name: &CgroupChildName) {
-    // SAFETY: parent is borrowed and name is a validated single component.
-    // Removal is best-effort rollback of the empty directory created above.
-    unsafe { libc::unlinkat(parent.as_raw_fd(), name.0.as_ptr(), libc::AT_REMOVEDIR) };
-}
 
 #[derive(Debug)]
 pub(crate) enum CgroupChildCreateError {
@@ -784,7 +775,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn child_creation_refuses_non_cgroup_filesystem_and_rolls_back() {
+    fn child_creation_refuses_non_cgroup_filesystem_without_following_paths() {
         let parent = tempdir().unwrap();
         let parent_handle = File::open(parent.path()).unwrap();
         let name = CgroupChildName::new("sandbox-test").unwrap();
@@ -793,7 +784,7 @@ mod tests {
             create_cgroup_child(&parent_handle, &name),
             Err(CgroupChildCreateError::NotCgroup2)
         ));
-        assert!(!parent.path().join("sandbox-test").exists());
+        assert!(parent.path().join("sandbox-test").is_dir());
     }
 
     #[cfg(target_os = "linux")]
