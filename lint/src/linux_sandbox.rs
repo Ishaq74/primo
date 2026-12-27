@@ -1,0 +1,263 @@
+//! Read-only discovery of the current process's cgroup v2 placement.
+//!
+//! This reports kernel-visible prerequisites only. It does not prove that the
+//! caller can create child cgroups, change controller settings, or enforce
+//! limits. Those properties require a separate guarded setup and read-back
+//! phase before any untrusted process is allowed to execute.
+
+use std::{
+    collections::BTreeSet,
+    fs,
+    io,
+    path::{Path, PathBuf},
+};
+
+const REQUIRED_CONTROLLERS: [&str; 3] = ["cpu", "memory", "pids"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CgroupV2Probe {
+    mount_point: PathBuf,
+    current_cgroup: PathBuf,
+    available_controllers: BTreeSet<String>,
+    enabled_for_children: BTreeSet<String>,
+}
+
+impl CgroupV2Probe {
+    pub(crate) fn mount_point(&self) -> &Path {
+        &self.mount_point
+    }
+
+    pub(crate) fn current_cgroup(&self) -> &Path {
+        &self.current_cgroup
+    }
+
+    pub(crate) fn available_controllers(&self) -> &BTreeSet<String> {
+        &self.available_controllers
+    }
+
+    pub(crate) fn enabled_for_children(&self) -> &BTreeSet<String> {
+        &self.enabled_for_children
+    }
+
+    /// Controllers visible in the current cgroup and enabled for its children.
+    /// This still says nothing about write permission or successful limit setup.
+    pub(crate) fn required_controllers_visible(&self) -> bool {
+        REQUIRED_CONTROLLERS.iter().all(|controller| {
+            self.available_controllers.contains(*controller)
+                && self.enabled_for_children.contains(*controller)
+        })
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum CgroupProbeError {
+    Io { path: PathBuf, source: io::Error },
+    CgroupV2MountNotFound,
+    UnifiedCgroupEntryNotFound,
+    CgroupPathOutsideMount,
+    InvalidMountInfo,
+}
+
+impl std::fmt::Display for CgroupProbeError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io { path, source } => {
+                write!(formatter, "reading {}: {source}", path.display())
+            }
+            Self::CgroupV2MountNotFound => formatter.write_str("no cgroup v2 mount found"),
+            Self::UnifiedCgroupEntryNotFound => {
+                formatter.write_str("no unified cgroup v2 entry found in /proc/self/cgroup")
+            }
+            Self::CgroupPathOutsideMount => {
+                formatter.write_str("the process cgroup path is outside the cgroup2 mount root")
+            }
+            Self::InvalidMountInfo => formatter.write_str("invalid cgroup2 mountinfo entry"),
+        }
+    }
+}
+
+impl std::error::Error for CgroupProbeError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
+/// Inspect procfs without modifying cgroup state. The argument is the procfs
+/// root, which also makes parsing testable with a synthetic proc tree.
+pub(crate) fn probe_cgroup_v2(proc_root: &Path) -> Result<CgroupV2Probe, CgroupProbeError> {
+    let mountinfo_path = proc_root.join("self/mountinfo");
+    let mountinfo = read_to_string(&mountinfo_path)?;
+    let (mount_root, mount_point) =
+        find_cgroup2_mount(&mountinfo)?.ok_or(CgroupProbeError::CgroupV2MountNotFound)?;
+
+    let cgroup_path_file = proc_root.join("self/cgroup");
+    let cgroup_text = read_to_string(&cgroup_path_file)?;
+    let cgroup_path =
+        find_unified_cgroup(&cgroup_text).ok_or(CgroupProbeError::UnifiedCgroupEntryNotFound)?;
+    let relative_path = cgroup_path
+        .strip_prefix(&mount_root)
+        .map_err(|_| CgroupProbeError::CgroupPathOutsideMount)?;
+    let current_cgroup = mount_point.join(relative_path);
+
+    let controllers_path = current_cgroup.join("cgroup.controllers");
+    let subtree_path = current_cgroup.join("cgroup.subtree_control");
+    let available_controllers = read_words(&controllers_path)?;
+    let enabled_for_children = read_words(&subtree_path)?
+        .into_iter()
+        .filter_map(|entry| entry.strip_prefix('+').map(str::to_owned))
+        .collect();
+
+    Ok(CgroupV2Probe {
+        mount_point,
+        current_cgroup,
+        available_controllers,
+        enabled_for_children,
+    })
+}
+
+fn read_to_string(path: &Path) -> Result<String, CgroupProbeError> {
+    fs::read_to_string(path).map_err(|source| CgroupProbeError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+fn read_words(path: &Path) -> Result<BTreeSet<String>, CgroupProbeError> {
+    Ok(read_to_string(path)?
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect())
+}
+
+fn find_unified_cgroup(contents: &str) -> Option<PathBuf> {
+    contents.lines().find_map(|line| {
+        let mut fields = line.splitn(3, ':');
+        match (fields.next(), fields.next(), fields.next()) {
+            (Some("0"), Some(""), Some(path)) if path.starts_with('/') => {
+                Some(PathBuf::from(path))
+            }
+            _ => None,
+        }
+    })
+}
+
+fn find_cgroup2_mount(contents: &str) -> Result<Option<(PathBuf, PathBuf)>, CgroupProbeError> {
+    for line in contents.lines() {
+        let Some((before_separator, after_separator)) = line.split_once(" - ") else {
+            continue;
+        };
+        let left: Vec<_> = before_separator.split_whitespace().collect();
+        let right: Vec<_> = after_separator.split_whitespace().collect();
+        if right.first() != Some(&"cgroup2") {
+            continue;
+        }
+        if left.len() < 5 || right.len() < 3 {
+            return Err(CgroupProbeError::InvalidMountInfo);
+        }
+        return Ok(Some((
+            PathBuf::from(unescape_mount_field(left[3])),
+            PathBuf::from(unescape_mount_field(left[4])),
+        )));
+    }
+    Ok(None)
+}
+
+/// Decode the four octal escapes defined for path fields in procfs mountinfo.
+fn unescape_mount_field(value: &str) -> String {
+    value
+        .replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let temp = tempdir().unwrap();
+        let proc_root = temp.path().join("proc");
+        let cgroup_mount = temp.path().join("cgroup");
+        fs::create_dir_all(proc_root.join("self")).unwrap();
+        fs::create_dir_all(&cgroup_mount).unwrap();
+        fs::write(
+            proc_root.join("self/mountinfo"),
+            format!(
+                "29 23 0:26 / {} rw,nosuid - cgroup2 cgroup rw\n",
+                cgroup_mount.display()
+            ),
+        )
+        .unwrap();
+        fs::write(proc_root.join("self/cgroup"), "0::/\n").unwrap();
+        fs::write(cgroup_mount.join("cgroup.controllers"), "cpu memory pids\n").unwrap();
+        fs::write(cgroup_mount.join("cgroup.subtree_control"), "+cpu +memory +pids\n")
+            .unwrap();
+        (temp, proc_root, cgroup_mount)
+    }
+
+    #[test]
+    fn discovers_unified_mount_and_controller_state_without_mutation() {
+        let (_temp, proc_root, mount) = fixture();
+        let before = fs::read_dir(&mount).unwrap().count();
+        let probe = probe_cgroup_v2(&proc_root).unwrap();
+
+        assert_eq!(probe.mount_point(), mount);
+        assert_eq!(probe.current_cgroup(), mount);
+        assert!(probe.required_controllers_visible());
+        assert_eq!(fs::read_dir(&mount).unwrap().count(), before);
+    }
+
+    #[test]
+    fn maps_process_subgroup_relative_to_mount_root() {
+        let (_temp, proc_root, mount) = fixture();
+        fs::create_dir_all(mount.join("user.slice/session-1")).unwrap();
+        fs::write(proc_root.join("self/cgroup"), "0::/user.slice/session-1\n").unwrap();
+
+        let probe = probe_cgroup_v2(&proc_root).unwrap();
+        assert_eq!(
+            probe.current_cgroup(),
+            mount.join("user.slice/session-1")
+        );
+    }
+
+    #[test]
+    fn distinguishes_available_from_enabled_controllers() {
+        let (_temp, proc_root, mount) = fixture();
+        fs::write(mount.join("cgroup.subtree_control"), "+cpu +pids\n").unwrap();
+
+        let probe = probe_cgroup_v2(&proc_root).unwrap();
+        assert!(probe.available_controllers().contains("memory"));
+        assert!(!probe.required_controllers_visible());
+    }
+
+    #[test]
+    fn rejects_a_process_path_outside_the_mounted_cgroup_root() {
+        let (_temp, proc_root, _mount) = fixture();
+        fs::write(proc_root.join("self/cgroup"), "0::/outside\n").unwrap();
+        // The fixture mount root is '/', so this is still within the mount.
+        // Replace it with a narrower mount root to exercise the rejection.
+        let mount = fs::read_to_string(proc_root.join("self/mountinfo")).unwrap();
+        let mount_point = mount.split_whitespace().nth(4).unwrap();
+        fs::write(
+            proc_root.join("self/mountinfo"),
+            format!("29 23 0:26 /inside {mount_point} rw - cgroup2 cgroup rw\n"),
+        )
+        .unwrap();
+
+        assert!(matches!(
+            probe_cgroup_v2(&proc_root),
+            Err(CgroupProbeError::CgroupPathOutsideMount)
+        ));
+    }
+
+    #[test]
+    fn decodes_mountinfo_escaped_spaces() {
+        assert_eq!(unescape_mount_field("/sys/fs/cgroup/my\\040group"), "/sys/fs/cgroup/my group");
+    }
+}
