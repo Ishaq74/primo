@@ -187,12 +187,39 @@ fn run_sandbox_watchdog(
         };
     }
 
+    if let Err(error) = send_sandbox_watchdog_ready(control_fd) {
+        let _ = kill_cgroup_from_fd(kill_fd);
+        eprintln!("primo: sandbox watchdog could not acknowledge readiness: {error}");
+        return 1;
+    }
+
     match run_sandbox_watchdog_loop(control_fd, kill_fd) {
         Ok(()) => 0,
         Err(error) => {
             eprintln!("primo: sandbox watchdog failed: {error}");
             1
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn send_sandbox_watchdog_ready(control_fd: std::os::fd::RawFd) -> std::io::Result<()> {
+    let ready = [b'R'];
+    // SAFETY: ready is a valid one-byte buffer and control_fd is a validated socket.
+    let sent = unsafe {
+        libc::send(
+            control_fd,
+            ready.as_ptr().cast(),
+            ready.len(),
+            libc::MSG_NOSIGNAL,
+        )
+    };
+    if sent == ready.len() as isize {
+        Ok(())
+    } else if sent < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Err(std::io::Error::from_raw_os_error(libc::EIO))
     }
 }
 
