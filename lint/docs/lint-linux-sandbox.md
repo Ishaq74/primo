@@ -550,6 +550,15 @@ write-only et le type `SOCK_STREAM` du canal. Le `Drop` du propriétaire ferme l
 canal puis attend la fin du helper afin de ne pas laisser de zombie ni
 interrompre sa demande de kill.
 
+Le wrapper `BlockedBubblewrap` applique aussi un filet de sécurité à sa
+propre destruction : il ferme d'abord le canal du watchdog et attend le helper,
+puis tente de récolter le processus Bubblewrap direct avec `try_wait`. Si ce
+processus est toujours présent après cinq secondes, il tente un kill direct et
+une seconde récolte bornée à cinq secondes. Ce mécanisme évite de laisser
+volontairement un enfant direct non récolté lors d'un retour anticipé ; il ne
+remplace jamais la confirmation `cgroup.events populated=0` pour prouver que
+l'ensemble du sous-arbre est terminé.
+
 Le nettoyage d'un échec de bootstrap applique également une borne au réapage :
 si `cgroup.kill` ne peut pas être confirmé, le lanceur tente de tuer le processus
 Bubblewrap direct puis utilise `try_wait` pendant au plus cinq secondes. Il ne
