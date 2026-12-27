@@ -13,7 +13,10 @@ use std::{
     os::fd::{AsRawFd, FromRawFd, RawFd},
     path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{atomic::{AtomicBool, Ordering}, Arc},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -930,7 +933,10 @@ fn terminate_blocked_cgroup(
         Ok(()) => {
             // Reap the direct child as well; cgroup.events populated=0 means
             // it has exited, but wait() is still required to collect its status.
-            let _ = child.wait();
+            child.wait().map_err(|error| crate::execution::ExecutionError::Io {
+                stage: "reaping Bubblewrap",
+                message: error.to_string(),
+            })?;
             Ok(())
         }
         Err(error) => {
@@ -2135,6 +2141,15 @@ mod tests {
             read_bounded_interruptible(std::io::Cursor::new(b"abcdefgh"), 3, stop).unwrap();
         assert_eq!(captured, b"abc");
         assert!(truncated);
+    }
+
+    #[test]
+    fn interruptible_output_reader_does_not_truncate_exact_limit() {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (captured, truncated) =
+            read_bounded_interruptible(std::io::Cursor::new(b"abc"), 3, stop).unwrap();
+        assert_eq!(captured, b"abc");
+        assert!(!truncated);
     }
 
     #[test]
