@@ -933,6 +933,29 @@ fn configure_inherited_descriptors(
     Ok(())
 }
 
+fn configure_parent_death_signal(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+
+    let expected_parent = unsafe { libc::getpid() };
+    // SAFETY: this pre-exec closure performs only async-signal-safe syscalls.
+    // The parent PID check closes the race where the parent exits immediately
+    // before PR_SET_PDEATHSIG is installed.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::getppid() != expected_parent {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "sandbox broker exited before Bubblewrap exec",
+                ));
+            }
+            Ok(())
+        });
+    }
+}
+
 fn validate_inherited_directories(
     directories: &[&File],
 ) -> Result<Vec<RawFd>, CgroupBlockedLaunchError> {
@@ -1180,6 +1203,7 @@ pub(crate) fn spawn_blocked_bubblewrap(
         &inherited_directories,
         &[info_fd, userns_block_fd],
     )?;
+    configure_parent_death_signal(&mut command);
 
     let mut child = command.spawn().map_err(CgroupBlockedLaunchError::Spawn)?;
     drop(info_writer);
