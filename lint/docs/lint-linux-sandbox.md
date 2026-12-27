@@ -321,7 +321,7 @@ Attention au cycle de vie du pipe : une fermeture de l'extrémité parent produi
 
 ### Lanceur Bubblewrap avec barrière encapsulée
 
-spawn_blocked_bubblewrap prend le chemin absolu d'un binaire Bubblewrap de confiance et ses arguments, insère lui-même --block-fd 0 avant le séparateur de commande, et refuse toute tentative de fournir cette option depuis l'appelant. Il crée stdin sous forme de pipe, démarre Bubblewrap, place le PID retourné par spawn dans le cgroup et vérifie cgroup.procs. Ce n'est qu'après ce read-back qu'il écrit l'unique octet de libération.
+spawn_blocked_bubblewrap prend le chemin absolu d'un binaire Bubblewrap de confiance et ses arguments, insère lui-même --block-fd 0 avant tous les arguments, et refuse toute tentative de fournir cette option depuis l'appelant. Il place --block-fd 0 avant tous les arguments appelants, crée stdin sous forme de pipe, démarre Bubblewrap, place le PID retourné par spawn dans le cgroup et vérifie cgroup.procs. Ce n'est qu'après ce read-back qu'il écrit l'unique octet de libération.
 
 Sur tout échec de placement, le lanceur est tué puis attendu alors que le pipe est encore détenu ; le pipe n'est fermé qu'ensuite, ce qui évite qu'un EOF ne libère par accident la barrière. Si l'écriture de l'octet échoue, le même arrêt/attente est effectué. En cas de succès, stdin est fermé après l'envoi de l'octet et le Child est rendu à l'appelant pour la supervision ultérieure du sous-arbre cgroup.
 
