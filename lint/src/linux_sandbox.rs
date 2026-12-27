@@ -1070,8 +1070,7 @@ pub(crate) fn supervise_blocked_bubblewrap(
     max_output_bytes: usize,
     cancellation: &crate::execution::CancellationToken,
 ) -> Result<crate::execution::ExecutionOutput, crate::execution::ExecutionError> {
-    use crate::linux_sandbox_plan::MountPlan;
-use crate::execution::{ExecutionError, ExecutionOutput, ProcessStatus};
+    use crate::execution::{ExecutionError, ExecutionOutput, ProcessStatus};
 
     if timeout.is_zero() || max_output_bytes == 0 {
         // No reader will be started for invalid parameters; close the read
