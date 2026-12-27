@@ -502,8 +502,10 @@ encapsulé : le lanceur reçoit directement le plan et génère lui-même les
 arguments bind-fd ainsi que la liste des handles à hériter. Il refuse les
 options bind-fd fournies séparément, ainsi que les montages hôtes path-based
 (`--bind`, `--ro-bind`, `--dev-bind`, `--file`, etc.) qui contourneraient
-le plan. Il exige `--unshare-user` et un séparateur `--` explicite ; les
-arguments de Cargo après ce séparateur ne sont pas interprétés comme des
+le plan. Il exige `--unshare-user`, `--unshare-pid` et un séparateur `--`
+explicite. Il injecte lui-même `--proc /proc` et réserve cette destination :
+aucun montage du plan ni aucune option caller ne peut la remplacer. Les
+arguments de Cargo après le séparateur ne sont pas interprétés comme des
 options Bubblewrap.
 
 Le lancement utilise deux barrières distinctes. `--info-fd` récupère le PID
