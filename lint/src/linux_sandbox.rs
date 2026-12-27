@@ -1651,6 +1651,15 @@ fn join_bubblewrap_readers(
 #[derive(Debug)]
 pub(crate) enum CgroupBlockedLaunchError {
     ExecutableMustBeAbsolute,
+    ExecutableOpen { path: PathBuf, source: io::Error },
+    ExecutableDescriptorReserved(RawFd),
+    ExecutableNotTrusted(PathBuf),
+    VersionProbe(io::Error),
+    VersionOutputTooLarge,
+    VersionTimeout,
+    VersionCommandFailed(Option<i32>),
+    InvalidBubblewrapVersionOutput,
+    BubblewrapVersion(BubblewrapVersionError),
     MissingCommandSeparator,
     MissingCommand,
     MissingUserNamespace,
@@ -1705,6 +1714,15 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::ExecutableMustBeAbsolute => formatter.write_str("Bubblewrap executable path must be absolute"),
+            Self::ExecutableOpen { path, source } => write!(formatter, "opening trusted Bubblewrap executable {}: {source}", path.display()),
+            Self::ExecutableDescriptorReserved(descriptor) => write!(formatter, "Bubblewrap executable descriptor {descriptor} overlaps standard I/O"),
+            Self::ExecutableNotTrusted(path) => write!(formatter, "Bubblewrap executable {} is not a trusted root-owned non-setuid regular file", path.display()),
+            Self::VersionProbe(source) => write!(formatter, "probing Bubblewrap version: {source}"),
+            Self::VersionOutputTooLarge => formatter.write_str("Bubblewrap --version output exceeded its size limit"),
+            Self::VersionTimeout => formatter.write_str("Bubblewrap --version probe timed out"),
+            Self::VersionCommandFailed(code) => write!(formatter, "Bubblewrap --version exited unsuccessfully (status {code:?})"),
+            Self::InvalidBubblewrapVersionOutput => formatter.write_str("Bubblewrap --version output is not valid UTF-8"),
+            Self::BubblewrapVersion(source) => write!(formatter, "Bubblewrap version is unsupported: {source}"),
             Self::MissingCommandSeparator => formatter.write_str("Bubblewrap arguments must contain an explicit -- command separator"),
             Self::MissingCommand => formatter.write_str("Bubblewrap command is missing after the -- separator"),
             Self::MissingUserNamespace => formatter.write_str("Bubblewrap sandbox launch requires --unshare-user"),
@@ -1777,7 +1795,10 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
 impl std::error::Error for CgroupBlockedLaunchError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::InvalidInheritedDescriptor { source, .. } => Some(source),
+            Self::ExecutableOpen { source, .. }
+            | Self::VersionProbe(source)
+            | Self::InvalidInheritedDescriptor { source, .. } => Some(source),
+            Self::BubblewrapVersion(source) => Some(source),
             Self::MountInfoProbe(source) | Self::BarrierProbe(source) => Some(source),
             Self::MountTargetUnavailable { source, .. } => Some(source),
             Self::BootstrapPipe(source)
