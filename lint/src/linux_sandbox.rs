@@ -1075,47 +1075,11 @@ struct CgroupWatchdog {
 
 impl Drop for CgroupWatchdog {
     fn drop(&mut self) {
-        // Closing the control writer makes the helper kill the cgroup. Reap
-        // it on ordinary error paths; after SIGKILL the kernel closes the FD
-        // and the helper is reparented, so this Drop implementation won't run.
-        self.disarm_writer.take();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            match self.process.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) if Instant::now() < deadline => {
-                    thread::sleep(Duration::from_millis(5));
-                }
-                _ => {
-                    let _ = self.process.kill();
-                    let _ = self.process.wait();
-                    break;
-                }
-            }
-        }
-    }
-}
-
-impl Drop for CgroupWatchdog {
-    fn drop(&mut self) {
         // Closing an armed control socket tells the helper to kill the cgroup.
-        // Reap it as well so an early-return path cannot leave a zombie.
+        // Reap it before returning so an early-return path cannot leave a
+        // zombie or abandon the kill request by terminating the helper.
         self.disarm_writer.take();
-
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            match self.process.try_wait() {
-                Ok(Some(_)) => return,
-                Ok(None) if Instant::now() < deadline => {
-                    thread::sleep(Duration::from_millis(5));
-                }
-                Ok(None) | Err(_) => {
-                    let _ = self.process.kill();
-                    let _ = self.process.wait();
-                    return;
-                }
-            }
-        }
+        let _ = self.process.wait();
     }
 }
 
