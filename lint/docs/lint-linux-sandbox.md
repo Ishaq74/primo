@@ -317,3 +317,12 @@ Deux contraintes d'intégration restent explicites : le backend devra vérifier 
 
 
 Attention au cycle de vie du pipe : une fermeture de l'extrémité parent produit EOF et libère également la lecture de Bubblewrap. Sur tout échec de placement/read-back, le parent doit donc terminer le processus Bubblewrap avant de fermer son handle d'écriture ; il ne suffit pas de retourner une erreur puis de laisser le handle se détruire. Avec --block-fd 0, Bubblewrap ferme stdin après avoir consommé l'octet : l'entrée standard du payload sera donc fermée. C'est acceptable pour les opérations Cargo non interactives ; si une entrée standard est un jour requise, il faudra un descripteur de barrière distinct et une transmission de FD explicitement maîtrisée.
+
+
+### Lanceur Bubblewrap avec barrière encapsulée
+
+spawn_blocked_bubblewrap prend le chemin absolu d'un binaire Bubblewrap de confiance et ses arguments, insère lui-même --block-fd 0 avant le séparateur de commande, et refuse toute tentative de fournir cette option depuis l'appelant. Il crée stdin sous forme de pipe, démarre Bubblewrap, place le PID retourné par spawn dans le cgroup et vérifie cgroup.procs. Ce n'est qu'après ce read-back qu'il écrit l'unique octet de libération.
+
+Sur tout échec de placement, le lanceur est tué puis attendu alors que le pipe est encore détenu ; le pipe n'est fermé qu'ensuite, ce qui évite qu'un EOF ne libère par accident la barrière. Si l'écriture de l'octet échoue, le même arrêt/attente est effectué. En cas de succès, stdin est fermé après l'envoi de l'octet et le Child est rendu à l'appelant pour la supervision ultérieure du sous-arbre cgroup.
+
+Cette fonction ne résout pas elle-même la confiance dans le binaire : le chemin doit désigner une installation Bubblewrap vérifiée par le futur backend, avec une version qui prend en charge --block-fd. Le simple caractère absolu du chemin ne prouve ni l'identité ni l'intégrité de l'exécutable. Les arguments de montage, namespaces, environnement et commande restent à construire exclusivement par le backend. Le test utilise un petit exécutable simulé qui attend sur stdin et confirme que l'échec du placement ne libère pas la charge ; il ne remplace pas un test réel avec Bubblewrap et un cgroup v2 délégué.
