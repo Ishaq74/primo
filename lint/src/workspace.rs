@@ -302,7 +302,6 @@ impl Workspace {
         let owned = unsafe { OwnedFd::from_raw_fd(descriptor) };
         Ok(File::from(owned))
     }
-
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn read_unix_directory_names(
         &self,
@@ -397,11 +396,13 @@ impl Workspace {
         Ok(names)
     }
 
-    /// Returns whether a regular file or directory exists at a workspace path.    ///
+    /// Returns whether a regular file or directory exists at a workspace path.
+    ///
     /// Symlinks and special files are deliberately treated as absent. Unix
     /// metadata is obtained relative to the pinned directory handle, never by
     /// resolving the candidate through the process working directory.
-    pub(crate) fn exists(&self, path: &Path) -> io::Result<bool> {        self.entry_kind(path).map(|kind| kind.is_some())
+    pub(crate) fn exists(&self, path: &Path) -> io::Result<bool> {
+        self.entry_kind(path).map(|kind| kind.is_some())
     }
 
     /// Returns whether a real, non-symlink directory exists at a workspace path.
@@ -796,10 +797,12 @@ impl Workspace {
             }
         };
         let named_temporary_metadata = match named_temporary.metadata() {
-            Ok(metadata) => metadata,            Err(error) => {
+            Ok(metadata) => metadata,
+            Err(error) => {
                 return Err(cleanup_temporary_after_error(
                     &directory,
-                    &temporary_name,                    &temporary,
+                    &temporary_name,
+                    &temporary,
                     error,
                 ));
             }
@@ -1195,9 +1198,11 @@ mod tests {
         fs::write(&path, "concurrent replacement").unwrap();
         let parent = File::open(directory.path()).unwrap();
         let name = CString::new(".primo-fix-temp").unwrap();
+
         let error = cleanup_temporary_after_error(
             &parent,
-            &name,            &opened,
+            &name,
+            &opened,
             io::Error::new(io::ErrorKind::Other, "primary failure"),
         );
 
