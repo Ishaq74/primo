@@ -285,7 +285,7 @@ Le test unitaire associé confirme qu'un répertoire ordinaire est refusé avant
 
 ### Placement vérifié du lanceur avant exec
 
-Le helper place_blocked_process_in_cgroup écrit le PID du lanceur dans cgroup.procs avec une commande unique, puis relit la liste des membres et exige que le PID y figure. Le PID zéro, un système de fichiers autre que cgroup v2, une écriture partielle ou une absence au read-back provoquent un refus. Le helper ne démarre pas le processus et ne libère aucune barrière.
+Le helper move_process_to_cgroup écrit le PID du lanceur dans cgroup.procs avec une commande unique, puis relit la liste des membres et exige que le PID y figure. Le PID zéro, un système de fichiers autre que cgroup v2, une écriture partielle ou une absence au read-back provoquent un refus. Le helper ne démarre pas le processus et ne libère aucune barrière.
 
 Le protocole prévu avec Bubblewrap utilise --block-fd 0 et un stdin relié à un pipe conservé ouvert par le parent. Dans le code Bubblewrap consulté, la lecture de ce descripteur intervient après la configuration des namespaces et l'abandon des privilèges, mais avant le fork du PID 1 et l'exec de la commande. Le parent peut donc lancer Bubblewrap, conserver la barrière fermée, placer le PID retourné par spawn dans le cgroup, vérifier cgroup.procs, puis seulement écrire l'octet qui libère Bubblewrap. --sync-fd n'offre pas cette propriété : il conserve un descripteur ouvert pendant la durée du sandbox, sans bloquer le démarrage.
 
@@ -302,3 +302,12 @@ Les tests vérifient le parseur de populated et le refus d'un système de fichie
 
 
 Durcissement complémentaire : les sous-cgroups créés par create_cgroup_child demandent maintenant le mode 0700 à mkdirat, afin de limiter l'accès au répertoire aux permissions du propriétaire. Cette restriction réduit l'exposition locale des contrôles, sans prétendre isoler le cgroup d'autres processus exécutés sous le même UID.
+
+
+### Séparation du superviseur et du parent délégué
+
+Le helper move_current_process_to_cgroup déplace le processus Primo courant dans un sous-cgroup de gestion, en réutilisant l'écriture et le read-back de move_process_to_cgroup. L'objectif est de libérer le parent délégué de ses processus internes avant l'activation des contrôleurs de domaine, sans déplacer arbitrairement d'autres processus.
+
+Séquence attendue : ouvrir et conserver le handle du parent délégué ; créer un sous-cgroup de gestion ; déplacer le processus Primo courant dans ce sous-cgroup ; relire cgroup.procs du parent et refuser si un autre processus y reste ; activer memory/pids sur le parent ; créer ensuite le sous-cgroup d'exécution. Le superviseur reste dans le sous-cgroup de gestion, tandis que Bubblewrap et son arbre sont placés dans le sous-cgroup d'exécution.
+
+Cette stratégie ne fonctionne que si le parent est réellement délégué, si Primo peut créer le sous-cgroup et déplacer son propre processus, et si aucun autre processus ne reste dans le parent. Elle ne déplace jamais les autres processus pour tenter de satisfaire no-internal-process. Un échec après le déplacement peut laisser le superviseur dans le sous-cgroup de gestion ; le gestionnaire de cycle de vie devra conserver les handles et nettoyer explicitement.
