@@ -1086,6 +1086,14 @@ impl CgroupWatchdog {
     }
 
     fn disarm(&mut self) -> Result<(), CgroupBlockedLaunchError> {
+        if let Some(status) = self
+            .process
+            .try_wait()
+            .map_err(CgroupBlockedLaunchError::WatchdogStatus)?
+        {
+            self.disarm_writer.take();
+            return Err(CgroupBlockedLaunchError::WatchdogExited(status.code()));
+        }
         if let Some(mut writer) = self.disarm_writer.take() {
             writer
                 .write_all(&[0])
@@ -1463,9 +1471,19 @@ pub(crate) fn spawn_blocked_bubblewrap(
         .map_err(CgroupBlockedLaunchError::Placement)?;
     configure_parent_death_signal(&mut command);
 
+    watchdog.ensure_running()?;
     let mut child = command.spawn().map_err(CgroupBlockedLaunchError::Spawn)?;
     drop(cgroup_procs_writer);
     drop(info_writer);
+
+    if let Err(error) = watchdog.ensure_running() {
+        return Err(cleanup_bootstrap_failure(
+            &mut child,
+            cgroup_directory,
+            &mut watchdog,
+            error,
+        ));
+    }
 
     if let Err(error) = verify_process_in_cgroup(cgroup_directory, child.id()) {
         let primary = CgroupBlockedLaunchError::Placement(error);
