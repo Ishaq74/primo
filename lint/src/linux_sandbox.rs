@@ -1004,15 +1004,7 @@ fn terminate_bootstrap_processes(
     // The sandbox process may not have reached cgroup.procs yet. Signal it
     // directly as well as killing the target cgroup.
     // SAFETY: sandbox_pid came from Bubblewrap's info-fd JSON.
-    let result = unsafe { libc::kill(sandbox_pid as libc::pid_t, libc::SIGKILL) };
-    if result < 0 {
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::ESRCH) {
-            // Continue with cgroup teardown; process-exit verification below
-            // determines whether the direct signal was actually necessary.
-        }
-    }
-
+    let _ = unsafe { libc::kill(sandbox_pid as libc::pid_t, libc::SIGKILL) };
     let _ = child.kill();
     let cgroup_result =
         kill_cgroup_processes_and_wait(cgroup_directory, Duration::from_secs(5));
