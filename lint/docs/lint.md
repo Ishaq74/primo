@@ -100,6 +100,7 @@ Configuration is loaded as one source, not merged from several files:
 5. `--cargo-timeout-seconds` is a trusted CLI override; without it the deadline is 120 seconds. The selected `SecurityPolicy` supplies a hard ceiling, and the effective deadline cannot exceed it. Repository configuration cannot set this value.
 6. Rule enablement and severity are controlled by the selected file's `[rules]` table. Severity overrides are applied to diagnostics after analyzers run; disabled rules are removed from the report. `--deny warnings` changes the exit decision, not a rule's configured severity.
 
+Automatic discovery starts from the canonical workspace root opened by Primo and walks its actual filesystem ancestors. If the supplied target path reaches the workspace through a symlinked parent, configuration lookup follows the resolved workspace hierarchy rather than unrelated lexical ancestors of the input spelling. An explicit `--config PATH` remains an explicit caller-selected path.
 
 Unknown native rule identifiers are rejected. Upstream Clippy identifiers, rustc error codes, `RUSTC`, and `RUSTFMT` can also be configured.
 
@@ -197,7 +198,6 @@ Every external process request—including Cargo verification, dependency acquis
 ### Broker and toolchain
 
 Cargo is resolved to an absolute executable path from the caller's `PATH`, falling back to the selected Rustup toolchain's Cargo binary. Primo canonicalizes the target for project-containment checks but preserves the original shim path when invoking it, because Rustup proxies dispatch according to the executable name (`cargo`, `rustc`, and so on). This establishes path identity, not cryptographic authenticity; the caller's installed host toolchain remains a trust input. Relative PATH entries and executables inside the analyzed project are rejected. Compiler and subcommand tools are resolved beside Cargo where possible, otherwise from the selected toolchain's `bin` directory. Only the curated tool directories are passed to child processes; the original host `PATH` is not inherited.
-
 When Rustup is installed, Primo pins `RUSTUP_TOOLCHAIN` from the caller's explicit environment value or the result of `rustup show active-toolchain` executed from the isolated working directory. It does not parse Rustup's internal `settings.toml` format. If no active toolchain can be established, preparation is refused. Rustup override files in any ancestor of the isolated working directory also cause refusal, as do active Rustup directory overrides reported by the CLI. The probe has a five-second timeout and an 8 KiB output limit per stream.
 
 ### Environment and Cargo configuration
@@ -297,7 +297,6 @@ cargo bench --locked --package primo-lint --bench lint_scale
 It analyzes a generated document containing 10,000 headings, performs one warm-up iteration, and reports the median of ten measured runs. The benchmark reports measurements rather than enforcing a machine-dependent time threshold. Compare results on the same hardware, toolchain, and build profile; do not treat one machine's result as a universal performance guarantee.
 
 ## Exit codes
-
 - `0`: analysis completed without blocking findings.
 - `1`: blocking findings, denied warnings, or incomplete required analysis.
 - `2`: invalid target, configuration, options, or fatal resource access (for example, an unreadable discovery directory). Individual unreadable Markdown files are reported as partial analysis so other files can still be checked.
