@@ -380,6 +380,12 @@ Références amont :
 - https://github.com/containers/bubblewrap/blob/main/bubblewrap.c (analyse des options et vérification après montage) ;
 - https://github.com/containers/bubblewrap/issues/755 (discussion amont sur les limites du montage par FD).
 
+Le parseur `BubblewrapVersion` accepte la version stable `major.minor.patch`
+extraite de la sortie `--version` et `require_fd_mount_support` refuse toute
+version antérieure à 0.12.0. Les versions préliminaires et les sorties mal
+formées sont rejetées. Le lancement effectif de cette sonde et la vérification
+de confiance du binaire ne sont pas encore reliés au backend.
+
 Le contrat de transmission est le suivant :
 
 1. Le workspace ouvre chaque source autorisée relativement à son handle racine,
