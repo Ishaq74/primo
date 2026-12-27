@@ -3846,6 +3846,22 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn child_removal_refuses_non_cgroup_parent_without_mutation() {
+        let parent = tempdir().unwrap();
+        let child_path = parent.path().join("sandbox-test");
+        fs::create_dir(&child_path).unwrap();
+        let parent_handle = File::open(parent.path()).unwrap();
+        let name = CgroupChildName::new("sandbox-test").unwrap();
+
+        assert!(matches!(
+            remove_empty_cgroup_child(&parent_handle, &name),
+            Err(CgroupChildRemoveError::NotCgroup2)
+        ));
+        assert!(child_path.is_dir());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn child_creation_does_not_replace_an_existing_entry() {
         let parent = tempdir().unwrap();
         let parent_handle = File::open(parent.path()).unwrap();
