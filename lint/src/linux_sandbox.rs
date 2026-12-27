@@ -973,6 +973,74 @@ fn validate_inherited_directories(
     Ok(descriptors)
 }
 
+fn terminate_bootstrap_processes(
+    child: &mut Child,
+    sandbox_pid: u32,
+    cgroup_directory: &File,
+) -> Result<(), CgroupKillError> {
+    // The sandbox process may not have reached cgroup.procs yet. Signal it
+    // directly as well as killing the target cgroup.
+    // SAFETY: sandbox_pid came from Bubblewrap's info-fd JSON.
+    let result = unsafe { libc::kill(sandbox_pid as libc::pid_t, libc::SIGKILL) };
+    if result < 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            // Continue with cgroup teardown; process-exit verification below
+            // determines whether the direct signal was actually necessary.
+        }
+    }
+
+    let cgroup_result =
+        kill_cgroup_processes_and_wait(cgroup_directory, Duration::from_secs(5));
+    if cgroup_result.is_err() {
+        let _ = child.kill();
+    }
+    child.wait().map_err(|source| CgroupKillError::Io {
+        path: PathBuf::from("waitpid"),
+        source,
+    })?;
+    let sandbox_result = wait_for_process_exit(sandbox_pid, Duration::from_secs(5));
+    cgroup_result?;
+    sandbox_result
+}
+
+fn wait_for_process_exit(process_id: u32, timeout: Duration) -> Result<(), CgroupKillError> {
+    let path = PathBuf::from(format!("/proc/{process_id}"));
+    let started = Instant::now();
+    loop {
+        match fs::metadata(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(source) => return Err(CgroupKillError::Io {
+                path: path.clone(),
+                source,
+            }),
+            Ok(_) if started.elapsed() >= timeout => return Err(CgroupKillError::TimedOut),
+            Ok(_) => thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
+fn cleanup_bootstrap_failure(
+    child: &mut Child,
+    sandbox_pid: Option<u32>,
+    cgroup_directory: &File,
+    primary: CgroupBlockedLaunchError,
+) -> CgroupBlockedLaunchError {
+    let cleanup = if let Some(sandbox_pid) = sandbox_pid {
+        terminate_bootstrap_processes(child, sandbox_pid, cgroup_directory)
+    } else {
+        let _ = child.kill();
+        child.wait().map(|_| ()).map_err(|source| CgroupKillError::Io {
+            path: PathBuf::from("waitpid"),
+            source,
+        })
+    };
+    match cleanup {
+        Ok(()) => primary,
+        Err(error) => CgroupBlockedLaunchError::TeardownUnavailable(error),
+    }
+}
+
 /// Spawn Bubblewrap with its exec barrier closed, place its PID in the target
 /// cgroup, verify membership, and only then release the barrier.
 ///
