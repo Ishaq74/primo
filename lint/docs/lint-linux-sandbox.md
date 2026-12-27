@@ -514,7 +514,10 @@ options Bubblewrap.
 
 Le répertoire fourni doit être un cgroup v2 de type `domain`, vide,
 sans contrôleurs activés pour des enfants et sans sous-cgroup : le lanceur
-refuse toute autre configuration avant le spawn. Un hook `pre_exec` écrit le
+refuse toute autre configuration avant le spawn. Après validation, le lanceur applique
+les valeurs `memory.max` et `pids.max` issues de `ResourceLimits`, puis exige
+une relecture exacte des deux contrôles avant tout spawn. L'absence d'un
+contrôleur, un refus d'écriture ou une valeur différente bloque le lancement. Un hook `pre_exec` écrit le
 PID du broker enfant dans `cgroup.procs` avant l'exec de Bubblewrap ; le
 monitor est donc dans le cgroup dès son premier code, et le processus sandbox
 hérite de cette appartenance au fork. `--info-fd` fournit ensuite le PID du
