@@ -909,24 +909,9 @@ impl std::error::Error for CgroupKillError {
 
 /// Require a dedicated, empty cgroup-v2 domain leaf and a usable cgroup.kill
 /// control before placing the Bubblewrap monitor and sandbox child inside it.
-fn validate_sandbox_cgroup(
+fn open_cgroup_kill_writer(
     cgroup_directory: &File,
-) -> Result<(), CgroupKillError> {
-    let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
-    // SAFETY: fstatfs initializes the structure on success.
-    if unsafe { libc::fstatfs(cgroup_directory.as_raw_fd(), filesystem.as_mut_ptr()) } != 0 {
-        return Err(CgroupKillError::Io {
-            path: PathBuf::from("."),
-            source: io::Error::last_os_error(),
-        });
-    }
-    // SAFETY: fstatfs succeeded and initialized the structure.
-    let filesystem = unsafe { filesystem.assume_init() };
-    const CGROUP2_SUPER_MAGIC: libc::c_long = 0x6367_7270;
-    if filesystem.f_type as libc::c_long != CGROUP2_SUPER_MAGIC {
-        return Err(CgroupKillError::NotCgroup2);
-    }
-
+) -> Result<File, CgroupKillError> {
     let path = PathBuf::from("cgroup.kill");
     let control = std::ffi::CString::new("cgroup.kill")
         .expect("static control name contains no NUL");
@@ -947,7 +932,68 @@ fn validate_sandbox_cgroup(
         return Err(CgroupKillError::Io { path, source });
     }
     // SAFETY: openat returned a new descriptor, transferred exactly once.
-    drop(unsafe { File::from_raw_fd(descriptor) });
+    Ok(unsafe { File::from_raw_fd(descriptor) })
+}
+
+/// Require a dedicated, empty cgroup-v2 domain leaf and a usable cgroup.kill
+/// control before placing the Bubblewrap monitor and sandbox child inside it.
+fn validate_sandbox_cgroup(
+    cgroup_directory: &File,
+) -> Result<(), CgroupKillError> {
+    let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: fstatfs initializes the structure on success.
+    if unsafe { libc::fstatfs(cgroup_directory.as_raw_fd(), filesystem.as_mut_ptr()) } != 0 {
+        return Err(CgroupKillError::Io {
+            path: PathBuf::from("."),
+            source: io::Error::last_os_error(),
+        });
+    }
+    // SAFETY: fstatfs succeeded and initialized the structure.
+    let filesystem = unsafe { filesystem.assume_init() };
+    const CGROUP2_SUPER_MAGIC: libc::c_long = 0x6367_7270;
+    if filesystem.f_type as libc::c_long != CGROUP2_SUPER_MAGIC {
+        return Err(CgroupKillError::NotCgroup2);
+    }
+
+    let cgroup_type = read_control_text(cgroup_directory, "cgroup.type")
+        .map_err(CgroupKillError::Readback)?;
+    if cgroup_type.trim() != "domain" {
+        return Err(CgroupKillError::NotDomain);
+    }
+
+    let subtree_control = read_control_text(cgroup_directory, "cgroup.subtree_control")
+        .map_err(CgroupKillError::Readback)?;
+    if !subtree_control.trim().is_empty() {
+        return Err(CgroupKillError::HasChildControllers);
+    }
+
+    let events = read_control_text(cgroup_directory, "cgroup.events")
+        .map_err(CgroupKillError::Readback)?;
+    if parse_cgroup_populated(&events)? {
+        return Err(CgroupKillError::NotEmpty);
+    }
+
+    let directory_path =
+        PathBuf::from(format!("/proc/self/fd/{}", cgroup_directory.as_raw_fd()));
+    let entries = fs::read_dir(&directory_path).map_err(|source| CgroupKillError::Io {
+        path: directory_path.clone(),
+        source,
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|source| CgroupKillError::Io {
+            path: directory_path.clone(),
+            source,
+        })?;
+        let file_type = entry.file_type().map_err(|source| CgroupKillError::Io {
+            path: entry.path(),
+            source,
+        })?;
+        if file_type.is_dir() {
+            return Err(CgroupKillError::HasChildCgroups);
+        }
+    }
+
+    drop(open_cgroup_kill_writer(cgroup_directory)?);
     Ok(())
 }
 
