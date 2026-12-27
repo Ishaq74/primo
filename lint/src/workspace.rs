@@ -1099,6 +1099,25 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn replacement_refuses_a_read_only_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("README.md");
+        fs::write(&path, "original").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        let workspace = Workspace::open(directory.path()).unwrap();
+
+        let error = workspace
+            .replace_file_if_unchanged(&path, "original", "replacement", None)
+            .unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read_to_string(path).unwrap(), "original");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn replacement_refuses_a_fifo_without_blocking() {
         use std::{ffi::CString, os::unix::ffi::OsStrExt};
 
