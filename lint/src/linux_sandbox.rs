@@ -1997,7 +1997,6 @@ mod tests {
         fs::write(directory.path().join("pids.max"), "7\n").unwrap();
         plan.verify_readback(&File::open(directory.path()).unwrap()).unwrap();
     }
-
     #[test]
     fn cgroup_limit_plan_rejects_a_kernel_readback_mismatch() {
         let limits = crate::security::ResourceLimits {
