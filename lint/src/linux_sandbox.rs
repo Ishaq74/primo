@@ -122,10 +122,9 @@ pub(crate) fn probe_cgroup_v2(proc_root: &Path) -> Result<CgroupV2Probe, CgroupP
     let controllers_path = current_cgroup.join("cgroup.controllers");
     let subtree_path = current_cgroup.join("cgroup.subtree_control");
     let available_controllers = read_words(&controllers_path)?;
-    let enabled_for_children = read_words(&subtree_path)?
-        .into_iter()
-        .filter_map(|entry| entry.strip_prefix('+').map(str::to_owned))
-        .collect();
+    // The read representation is a whitespace-separated controller list.
+    // The +/- prefixes belong to writes to cgroup.subtree_control, not reads.
+    let enabled_for_children = read_words(&subtree_path)?;
 
     Ok(CgroupV2Probe {
         mount_point,
