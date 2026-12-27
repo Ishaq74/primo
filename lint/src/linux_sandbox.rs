@@ -838,7 +838,7 @@ fn rollback_controller_activations(
 ) -> CgroupControllerActivationError {
     let mut failures = Vec::new();
     for controller in activated.iter().rev() {
-        if let Err(error) = write_controller_command(parent, controller, false) {
+        if let Err(error) = write_controller_command(parent, *controller, false) {
             failures.push(error);
         }
     }
@@ -874,7 +874,8 @@ fn write_controller_command(
     let path = PathBuf::from("cgroup.subtree_control");
     let control = std::ffi::CString::new("cgroup.subtree_control")
         .expect("static control name contains no NUL");
-    let operation = if enable { "activating" } else { "rolling back" };\n    let command = format!("{}{controller}\\n", if enable { "+" } else { "-" });
+    let operation = if enable { "activating" } else { "rolling back" };
+    let command = format!("{}{controller}\n", if enable { "+" } else { "-" });
     // SAFETY: parent is borrowed and the fixed control name is NUL-terminated.
     // O_NOFOLLOW prevents a symlink from redirecting the control-file open.
     let descriptor = unsafe {
@@ -888,6 +889,7 @@ fn write_controller_command(
         return Err(CgroupControllerActivationError::Io {
             path,
             source: io::Error::last_os_error(),
+            operation,
         });
     }
     // SAFETY: openat returned a new descriptor, transferred exactly once.
