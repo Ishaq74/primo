@@ -558,6 +558,71 @@ fn next_fix_backup_size(current: u64, next_bytes: usize) -> Option<u64> {
 }
 
 #[cfg(unix)]
+fn encode_recovery_path(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let bytes = path.as_os_str().as_bytes();
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        encoded.push(HEX[(byte >> 4) as usize] as char);
+        encoded.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    encoded
+}
+
+#[cfg(unix)]
+fn write_fix_recovery_manifest(
+    backup_directory: &Path,
+    backup_root: &Path,
+    workspace: &Workspace,
+    backup_paths: &[(PathBuf, PathBuf)],
+) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let manifest_path = backup_directory.join("manifest.tsv");
+    let mut manifest = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(manifest_path)?;
+    writeln!(manifest, "PRIMO_FIX_RECOVERY\\t1")?;
+    writeln!(
+        manifest,
+        "workspace\\t{}",
+        encode_recovery_path(workspace.root_path())
+    )?;
+
+    for (source_path, backup_path) in backup_paths {
+        let relative = workspace.relative_path(source_path)?;
+        let backup_relative = backup_path.strip_prefix(backup_root).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "recovery copy is outside the recovery files directory",
+            )
+        })?;
+        if relative != backup_relative {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "recovery copy path does not match its workspace source",
+            ));
+        }
+        let size = fs::metadata(backup_path)?.len();
+        writeln!(
+            manifest,
+            "file\\t{}\\t{}\\t{size}",
+            encode_recovery_path(&relative),
+            encode_recovery_path(backup_relative)
+        )?;
+    }
+
+    manifest.sync_all()?;
+    fs::File::open(backup_root)?.sync_all()?;
+    fs::File::open(backup_directory)?.sync_all()?;
+    Ok(())
+}
+
+#[cfg(unix)]
 fn commit_staged_fixes(
     staged: Vec<(PathBuf, String, String, usize)>,
     workspace: &Workspace,
@@ -583,6 +648,16 @@ where
                 "cannot create private fix backup directory: {error}"
             ))
         })?;
+    let backup_root = backup_directory.path().join("files");
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700).create(&backup_root).map_err(|error| {
+            LintError::FixApplication(format!(
+                "cannot create private recovery files directory: {error}"
+            ))
+        })?;
+    }
     let mut backup_paths = Vec::with_capacity(staged.len());
     let mut total_backup_bytes = 0_u64;
 
@@ -608,7 +683,7 @@ where
                 "cannot create a recovery copy for the workspace root".to_owned(),
             ));
         }
-        let backup_path = backup_directory.path().join(relative);
+        let backup_path = backup_root.join(relative);
         let parent = backup_path.parent().ok_or_else(|| {
             LintError::FixApplication(format!(
                 "cannot determine recovery directory for {}",
@@ -651,6 +726,20 @@ where
             ))
         })?;
         backup_paths.push((path.clone(), backup_path));
+    }
+
+    if let Err(error) =
+        write_fix_recovery_manifest(backup_directory.path(), &backup_root, workspace, &backup_paths)
+    {
+        let recovery_path = backup_directory.path().to_path_buf();
+        let cleanup = backup_directory.close();
+        return Err(LintError::FixApplication(match cleanup {
+            Ok(()) => format!("cannot write fix recovery manifest: {error}"),
+            Err(cleanup_error) => format!(
+                "cannot write fix recovery manifest: {error}; partial recovery directory at {} could not be removed: {cleanup_error}",
+                recovery_path.display()
+            ),
+        }));
     }
 
     let mut applied: Vec<(PathBuf, String, String, FileIdentity)> = Vec::new();
