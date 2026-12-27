@@ -551,8 +551,9 @@ reste nécessaire.
 Le backend complet n'utilise toutefois pas encore ce chemin depuis
 `ExecutionBroker`. Le contrat de confiance du binaire et la sonde `--version`
 sont intégrés au lanceur, mais il manque encore le test d'intégration avec
-Bubblewrap réel et un cgroup v2 délégué, le branchement au cycle de vie des
-limites de ressources, ainsi que la préparation complète des namespaces, du
-réseau et de l'environnement invité. Tant que ces étapes ne sont pas
+Bubblewrap réel et un cgroup v2 délégué, l'orchestration complète du cycle
+de vie des cgroups et des limites (notamment le stockage), les namespaces
+additionnels, le branchement de la politique réseau au backend et la
+préparation de l'environnement invité. Tant que ces étapes ne sont pas
 réalisées, aucune capacité sandbox n'est annoncée et
 `restricted`/`strict` restent indisponibles.
