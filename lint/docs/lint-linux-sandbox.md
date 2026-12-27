@@ -278,3 +278,6 @@ Le helper enable_required_cgroup_controllers complète le probe : il relit d'abo
 Le noyau revalide la contrainte no-internal-process au moment de chaque écriture. Le probe préalable n'élimine donc pas les courses ; une écriture peut échouer si l'état change entre la lecture et l'écriture. Les commandes sont séquentielles : si la première réussit et la seconde échoue, le premier contrôleur peut rester activé. Toute erreur interdit le lancement d'une charge non fiable ; aucune tentative de retour arrière n'est effectuée.
 
 Ce helper ne déplace pas le superviseur hors du parent et ne rend donc pas activable un cgroup parent qui contient encore le processus courant ou d'autres processus. Il suppose que l'appelant lui fournit un parent délégué, vide, et déjà préparé par l'architecture du superviseur. La barrière de lancement et le placement du processus enfant avant exec ne sont toujours pas implémentés. Aucun profil restricted/strict ne doit être activé sur cette seule base.
+
+
+Le test unitaire associé confirme qu'un répertoire ordinaire est refusé avant toute écriture et que le fichier témoin cgroup.subtree_control reste inchangé. Il ne simule pas le comportement du noyau cgroup v2 : un test positif d'activation et de read-back nécessite toujours un véritable sous-arbre cgroup v2 délégué.
