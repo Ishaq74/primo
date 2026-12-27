@@ -836,6 +836,10 @@ fn rollback_controller_activations(
     activated: &[&'static str],
     cause: CgroupControllerActivationError,
 ) -> CgroupControllerActivationError {
+    if activated.is_empty() {
+        return cause;
+    }
+
     let mut failures = Vec::new();
     for controller in activated.iter().rev() {
         if let Err(error) = write_controller_command(parent, *controller, false) {
