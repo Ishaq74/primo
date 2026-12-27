@@ -2,11 +2,11 @@ use crate::limits::{MAX_DIAGNOSTICS_PER_ANALYZER, MAX_SOURCE_FILE_BYTES};
 use crate::model::{
     source_fingerprint, Diagnostic, FindingKind, Fix, FixSafety, Severity, TextEdit,
 };
+use crate::workspace::Workspace;
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashSet},
-    fs,
     panic::{catch_unwind, AssertUnwindSafe},
     path::{Path, PathBuf},
 };
@@ -79,7 +79,7 @@ fn push_limited_diagnostic<F>(
     }
 }
 
-pub fn analyze(path: &Path, source: &str, scan_root: &Path) -> MarkdownAnalysis {
+pub fn analyze(path: &Path, source: &str, workspace: &Workspace) -> MarkdownAnalysis {
     // Contain assertions from the third-party parser on malformed input.
     let (structure, parser_failed) =
         match catch_unwind(AssertUnwindSafe(|| parse_structure(source))) {
@@ -426,7 +426,7 @@ pub fn analyze(path: &Path, source: &str, scan_root: &Path) -> MarkdownAnalysis 
             path,
             &link.destination,
             &headings,
-            scan_root,
+            workspace,
             &mut incomplete,
             &mut fragment_cache,
         ) {
@@ -792,7 +792,7 @@ fn validate_local_link(
     path: &Path,
     destination: &str,
     current_headings: &[String],
-    scan_root: &Path,
+    workspace: &Workspace,
     incomplete: &mut Vec<String>,
     fragment_cache: &mut BTreeMap<PathBuf, Option<Vec<String>>>,
 ) -> Option<String> {
@@ -815,15 +815,45 @@ fn validate_local_link(
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .join(raw_path);
-        if candidate.exists() {
-            if candidate.is_dir() {
+        let candidate_exists = match workspace.exists(&candidate) {
+            Ok(exists) => exists,
+            Err(error) => {
+                incomplete.push(format!(
+                    "could not inspect local link target {}: {error}",
+                    candidate.display()
+                ));
+                false
+            }
+        };
+        if candidate_exists {
+            let candidate_is_dir = match workspace.is_dir(&candidate) {
+                Ok(is_dir) => is_dir,
+                Err(error) => {
+                    incomplete.push(format!(
+                        "could not inspect local link target {}: {error}",
+                        candidate.display()
+                    ));
+                    false
+                }
+            };
+            if candidate_is_dir {
                 candidate.join("README.md")
             } else {
                 candidate
             }
         } else if candidate.extension().is_none() {
             let markdown_candidate = candidate.with_extension("md");
-            if markdown_candidate.exists() {
+            let markdown_candidate_exists = match workspace.exists(&markdown_candidate) {
+                Ok(exists) => exists,
+                Err(error) => {
+                    incomplete.push(format!(
+                        "could not inspect local link target {}: {error}",
+                        markdown_candidate.display()
+                    ));
+                    false
+                }
+            };
+            if markdown_candidate_exists {
                 markdown_candidate
             } else {
                 candidate
@@ -833,13 +863,28 @@ fn validate_local_link(
         }
     };
 
-    if !path_is_within_root(scan_root, &target) {
+    if !workspace.contains_path(&target) {
         return Some(format!(
             "local link target escapes the analysis root: {raw_path}"
         ));
     }
-    if !target.exists() {
-        return Some(format!("local link target does not exist: {raw_path}"));
+    if workspace.is_symlink(&target).unwrap_or(false) {
+        return Some(format!(
+            "local link target uses a symbolic link; Primo refuses to follow it: {raw_path}"
+        ));
+    }
+    match workspace.exists(&target) {
+        Ok(true) => {}
+        Ok(false) => return Some(format!("local link target does not exist: {raw_path}")),
+        Err(error) => {
+            incomplete.push(format!(
+                "could not inspect local link target {}: {error}",
+                target.display()
+            ));
+            return Some(format!(
+                "local link target could not be inspected: {raw_path}"
+            ));
+        }
     }
 
     if let Some(fragment) = fragment {
@@ -855,17 +900,19 @@ fn validate_local_link(
         }
 
         if !fragment_cache.contains_key(&target) {
-            if fs::metadata(&target).is_ok_and(|metadata| metadata.len() > MAX_SOURCE_FILE_BYTES) {
-                incomplete.push(format!(
-                    "fragment target exceeds the {} MiB analysis limit: {}",
-                    MAX_SOURCE_FILE_BYTES / (1024 * 1024),
-                    target.display()
-                ));
-                fragment_cache.insert(target.clone(), None);
-                return None;
-            }
-            let headings = match fs::read_to_string(&target) {
+            let headings = match workspace.read_to_string(&target) {
                 Ok(text) => Some(heading_slugs(&parse_structure(&text).headings)),
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::InvalidData
+                        && error.to_string().contains("analysis limit") =>
+                {
+                    incomplete.push(format!(
+                        "fragment target exceeds the {} MiB analysis limit: {}",
+                        MAX_SOURCE_FILE_BYTES / (1024 * 1024),
+                        target.display()
+                    ));
+                    None
+                }
                 Err(error) => {
                     incomplete.push(format!(
                         "could not validate fragment in {}: {error}",
@@ -884,35 +931,6 @@ fn validate_local_link(
     }
 
     None
-}
-
-fn path_is_within_root(root: &Path, target: &Path) -> bool {
-    let Ok(canonical_root) = fs::canonicalize(root) else {
-        return false;
-    };
-    let canonical_target = fs::canonicalize(target).unwrap_or_else(|_| normalize_path(target));
-    canonical_target.starts_with(canonical_root)
-}
-
-fn normalize_path(path: &Path) -> PathBuf {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else if let Ok(current_dir) = std::env::current_dir() {
-        current_dir.join(path)
-    } else {
-        return PathBuf::new();
-    };
-    let mut normalized = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                normalized.pop();
-            }
-            other => normalized.push(other.as_os_str()),
-        }
-    }
-    normalized
 }
 
 fn has_uri_scheme(destination: &str) -> bool {

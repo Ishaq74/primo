@@ -1,8 +1,8 @@
 use crate::{
     custom::{self, CustomRule},
-    discovery::discover_files,
+    discovery::discover_files_in_workspace,
     execution::{CancellationToken, ExecutionBroker},
-    limits::{MAX_DIAGNOSTICS_PER_ANALYZER, MAX_SOURCE_FILE_BYTES},
+    limits::MAX_DIAGNOSTICS_PER_ANALYZER,
     markdown,
     model::{
         source_fingerprint, AnalyzerResult, AnalyzerStatus, Diagnostic, FixSafety, LintError,
@@ -11,6 +11,7 @@ use crate::{
     rules::find_rule,
     rust,
     security::{BackendCapabilities, ExecutionPermission, ExternalOperation, SecurityPolicy},
+    workspace::Workspace,
 };
 use serde::Deserialize;
 use std::{
@@ -114,11 +115,44 @@ impl LintEngine {
                 "--fix and --diff cannot be used together".to_owned(),
             ));
         }
-        if !request.target.exists() {
-            return Err(LintError::InvalidTarget(request.target));
-        }
-
-        let config = load_config(&request)?;
+        // First try to pin the requested target itself as the workspace root.
+        // A regular file is not a valid root, so in that case pin its parent and
+        // verify the file entry relative to that retained directory handle.
+        let workspace = match Workspace::open(&request.target) {
+            Ok(workspace) => workspace,
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+                let scan_root = request
+                    .target
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."))
+                    .to_path_buf();
+                let workspace = Workspace::open(&scan_root).map_err(|error| LintError::ReadFile {
+                    path: scan_root.clone(),
+                    message: format!("could not open analysis workspace: {error}"),
+                })?;
+                let exists = workspace.exists(&request.target).map_err(|error| {
+                    LintError::ReadFile {
+                        path: request.target.clone(),
+                        message: format!("could not inspect target through workspace: {error}"),
+                    }
+                })?;
+                if !exists {
+                    return Err(LintError::InvalidTarget(request.target));
+                }
+                workspace
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(LintError::InvalidTarget(request.target));
+            }
+            Err(error) => {
+                return Err(LintError::ReadFile {
+                    path: request.target.clone(),
+                    message: format!("could not open analysis workspace: {error}"),
+                });
+            }
+        };
+        let config = load_config(&request, &workspace)?;
         let policy_timeout_ceiling = request.security_policy.resource_limits().wall_time_seconds;
         let cargo_timeout_seconds = request
             .cargo_timeout_seconds
@@ -139,21 +173,16 @@ impl LintEngine {
             });
         }
         request.exclusions.extend(config.exclude);
-        let scan_root = if request.target.is_dir() {
-            request.target.clone()
-        } else {
-            request
-                .target
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .to_path_buf()
-        };
-        let files = discover_files(&request.target, &request.exclusions).map_err(|error| {
-            LintError::ReadFile {
-                path: request.target.clone(),
-                message: error.to_string(),
-            }
-        })?;
+        let files =
+            match discover_files_in_workspace(&workspace, &request.target, &request.exclusions) {
+                Ok(files) => files,
+                Err(error) => {
+                    return Err(LintError::ReadFile {
+                        path: request.target.clone(),
+                        message: error.to_string(),
+                    });
+                }
+            };
 
         let selected = files
             .into_iter()
@@ -184,19 +213,9 @@ impl LintEngine {
                 let mut diagnostics = Vec::new();
                 let mut incomplete = Vec::new();
                 'markdown_files: for path in &markdown_files {
-                    if fs::metadata(path)
-                        .is_ok_and(|metadata| metadata.len() > MAX_SOURCE_FILE_BYTES)
-                    {
-                        incomplete.push(format!(
-                            "Markdown file exceeds the {} MiB analysis limit: {}",
-                            MAX_SOURCE_FILE_BYTES / (1024 * 1024),
-                            path.display()
-                        ));
-                        continue;
-                    }
-                    match fs::read_to_string(path) {
+                    match workspace.read_to_string(path) {
                         Ok(source) => {
-                            let analysis = markdown::analyze(path, &source, &scan_root);
+                            let analysis = markdown::analyze(path, &source, &workspace);
                             for diagnostic in analysis.diagnostics {
                                 if diagnostics.len() == MAX_DIAGNOSTICS_PER_ANALYZER {
                                     incomplete.push(format!(
@@ -255,7 +274,7 @@ impl LintEngine {
                 let broker = ExecutionBroker::system(&request.target);
                 analyzers.push(rust::analyze(
                     &rust_files,
-                    &request.target,
+                    &workspace,
                     &broker,
                     request.cancellation.clone(),
                     dependency_decision,
@@ -273,7 +292,7 @@ impl LintEngine {
         }
 
         if !config.custom_rules.is_empty() {
-            analyzers.push(custom::analyze(&selected, &config.custom_rules));
+            analyzers.push(custom::analyze(&selected, &config.custom_rules, &workspace));
         }
         apply_rule_overrides(&mut analyzers, &config.rules);
         for analyzer in &mut analyzers {
@@ -298,7 +317,7 @@ impl LintEngine {
             // the Markdown parser). Re-analyze after every pass and stop when
             // no more safe edits are available.
             for _ in 0..MAX_FIX_PASSES {
-                let applied = apply_safe_fixes(&report.diagnostics)?;
+                let applied = apply_safe_fixes(&report.diagnostics, &workspace)?;
                 if applied == 0 {
                     report.fixes_applied = total_applied;
                     return Ok(report);
@@ -314,27 +333,56 @@ impl LintEngine {
     }
 }
 
-fn load_config(request: &LintRequest) -> Result<FileConfig, LintError> {
-    let automatic = if request.config.is_none() {
-        let root = if request.target.is_dir() {
+fn load_config(request: &LintRequest, workspace: &Workspace) -> Result<FileConfig, LintError> {
+    let selected = if let Some(path) = request.config.clone() {
+        let content = read_config_path(&path, workspace).map_err(|error| {
+            LintError::InvalidConfiguration {
+                path: path.clone(),
+                message: error.to_string(),
+            }
+        })?;
+        Some((path, content))
+    } else {
+        let target_is_directory = workspace.is_dir(&request.target).map_err(|error| {
+            LintError::ReadFile {
+                path: request.target.clone(),
+                message: format!("could not inspect target through workspace: {error}"),
+            }
+        })?;
+        let root = if target_is_directory {
             request.target.as_path()
         } else {
-            request.target.parent().unwrap_or_else(|| Path::new("."))
+            request
+                .target
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."))
         };
-        root.ancestors()
+        let mut selected = None;
+        for path in root
+            .ancestors()
             .map(|ancestor| ancestor.join(".primo").join("lint.toml"))
-            .find(|path| path.is_file())
-    } else {
-        None
-    };
-    let Some(path) = request.config.clone().or(automatic) else {
-        return Ok(FileConfig::default());
+        {
+            match read_config_path(&path, workspace) {
+                Ok(content) => {
+                    selected = Some((path, content));
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(LintError::InvalidConfiguration {
+                        path,
+                        message: error.to_string(),
+                    });
+                }
+            }
+        }
+        selected
     };
 
-    let content = fs::read_to_string(&path).map_err(|error| LintError::InvalidConfiguration {
-        path: path.clone(),
-        message: error.to_string(),
-    })?;
+    let Some((path, content)) = selected else {
+        return Ok(FileConfig::default());
+    };
     let config: FileConfig =
         toml::from_str(&content).map_err(|error| LintError::InvalidConfiguration {
             path: path.clone(),
@@ -342,6 +390,28 @@ fn load_config(request: &LintRequest) -> Result<FileConfig, LintError> {
         })?;
     validate_rule_config(&config.rules, &config.custom_rules, &path)?;
     Ok(config)
+}
+
+fn read_config_path(path: &Path, workspace: &Workspace) -> std::io::Result<String> {
+    let absolute_path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+
+    if absolute_path.strip_prefix(workspace.root_path()).is_ok() {
+        return workspace.read_to_string(&absolute_path);
+    }
+
+    let parent = absolute_path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = absolute_path.file_name().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "configuration path must identify a file",
+        )
+    })?;
+    let config_workspace = Workspace::open(parent)?;
+    config_workspace.read_to_string(Path::new(file_name))
 }
 
 fn validate_rule_config(
@@ -422,7 +492,10 @@ fn is_markdown(path: &Path) -> bool {
         })
 }
 
-fn apply_safe_fixes(diagnostics: &[Diagnostic]) -> Result<usize, LintError> {
+fn apply_safe_fixes(
+    diagnostics: &[Diagnostic],
+    workspace: &Workspace,
+) -> Result<usize, LintError> {
     let mut edits_by_path: BTreeMap<PathBuf, (String, Vec<TextEdit>)> = BTreeMap::new();
     for diagnostic in diagnostics {
         if let Some(fix) = &diagnostic.fix {
@@ -443,8 +516,8 @@ fn apply_safe_fixes(diagnostics: &[Diagnostic]) -> Result<usize, LintError> {
 
     let mut staged = Vec::new();
     for (path, (expected_fingerprint, mut edits)) in edits_by_path {
-        let original = fs::read_to_string(&path).map_err(|error| {
-            LintError::FixApplication(format!("cannot read {}: {error}", path.display()))
+        let original = workspace.read_to_string(&path).map_err(|error| {
+            LintError::FixApplication(format!("cannot securely read {}: {error}", path.display()))
         })?;
         if source_fingerprint(&original) != expected_fingerprint {
             return Err(LintError::FixApplication(format!(
@@ -758,6 +831,23 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "# Title\n");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_directory_target_is_not_accepted_as_workspace_root() {
+        use std::os::unix::fs::symlink;
+
+        let parent = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("README.md"), "# Outside\\n").unwrap();
+        let alias = parent.path().join("project-link");
+        symlink(outside.path(), &alias).unwrap();
+
+        assert!(matches!(
+            LintEngine::new().run(LintRequest::new(&alias)),
+            Err(LintError::InvalidTarget(_))
+        ));
+    }
+
     #[test]
     fn conflicting_fix_and_diff_options_are_rejected() {
         let directory = tempfile::tempdir().unwrap();
@@ -779,6 +869,53 @@ mod tests {
 mod fix_transaction_tests {
     use super::*;
     use std::fs;
+
+    #[cfg(unix)]
+    #[test]
+    fn fix_source_read_refuses_a_symlink_replacement() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let path = root.path().join("README.md");
+        let outside_path = outside.path().join("secret.md");
+        fs::write(&path, "original").unwrap();
+        fs::write(&outside_path, "original").unwrap();
+        let workspace = Workspace::open(root.path()).unwrap();
+
+        fs::remove_file(&path).unwrap();
+        symlink(&outside_path, &path).unwrap();
+
+        let diagnostic = Diagnostic {
+            analyzer: "markdown".to_owned(),
+            rule_id: "MD001".to_owned(),
+            kind: crate::model::FindingKind::Convention,
+            severity: crate::model::Severity::Warning,
+            message: "test fix".to_owned(),
+            path: Some(path.clone()),
+            line: Some(1),
+            column: Some(1),
+            help: None,
+            fix: Some(crate::model::Fix {
+                title: "test".to_owned(),
+                safety: FixSafety::SafeAutomatic,
+                path,
+                source_fingerprint: source_fingerprint("original"),
+                edits: vec![TextEdit {
+                    start: 0,
+                    end: 8,
+                    expected: "original".to_owned(),
+                    replacement: "changed".to_owned(),
+                }],
+            }),
+        };
+
+        assert!(matches!(
+            apply_safe_fixes(&[diagnostic], &workspace),
+            Err(LintError::FixApplication(_))
+        ));
+        assert_eq!(fs::read_to_string(outside_path).unwrap(), "original");
+    }
 
     #[test]
     fn rollback_restores_original_file_after_replacement_installation() {

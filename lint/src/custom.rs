@@ -1,7 +1,8 @@
-use crate::limits::{MAX_DIAGNOSTICS_PER_ANALYZER, MAX_SOURCE_FILE_BYTES};
+use crate::limits::MAX_DIAGNOSTICS_PER_ANALYZER;
 use crate::model::{AnalyzerResult, AnalyzerStatus, Diagnostic, FindingKind, Severity};
+use crate::workspace::Workspace;
 use serde::Deserialize;
-use std::{collections::BTreeSet, fs, path::PathBuf};
+use std::{collections::BTreeSet, path::PathBuf};
 
 /// A deliberately non-executable custom rule. Matching is literal, bounded,
 /// deterministic, and cannot invoke user code or a regular-expression engine.
@@ -80,7 +81,7 @@ pub fn validate(rules: &[CustomRule]) -> Result<(), String> {
     Ok(())
 }
 
-pub fn analyze(files: &[PathBuf], rules: &[CustomRule]) -> AnalyzerResult {
+pub fn analyze(files: &[PathBuf], rules: &[CustomRule], workspace: &Workspace) -> AnalyzerResult {
     let mut diagnostics = Vec::new();
     let mut failures = Vec::new();
     let mut applicable = 0usize;
@@ -100,19 +101,22 @@ pub fn analyze(files: &[PathBuf], rules: &[CustomRule]) -> AnalyzerResult {
                 continue;
             }
             applicable += 1;
-            if fs::metadata(path).is_ok_and(|metadata| metadata.len() > MAX_SOURCE_FILE_BYTES) {
-                failures.push(format!(
-                    "custom rule {} skipped oversized source file: {}",
-                    rule.id,
-                    path.display()
-                ));
-                continue;
-            }
-            let source = match fs::read_to_string(path) {
+            let source = match workspace.read_to_string(path) {
                 Ok(source) => source,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::InvalidData
+                        && error.to_string().contains("analysis limit") =>
+                {
+                    failures.push(format!(
+                        "custom rule {} skipped oversized source file: {}",
+                        rule.id,
+                        path.display()
+                    ));
+                    continue;
+                }
                 Err(error) => {
                     failures.push(format!(
-                        "could not read {} for {}: {error}",
+                        "could not securely read {} for {}: {error}",
                         path.display(),
                         rule.id
                     ));
@@ -181,5 +185,48 @@ pub fn analyze(files: &[PathBuf], rules: &[CustomRule]) -> AnalyzerResult {
             Some(failures.join("; "))
         },
         diagnostics,
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink};
+    use tempfile::tempdir;
+
+    #[test]
+    fn custom_rules_read_through_workspace_and_reject_symlink_replacements() {
+        let root = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        fs::create_dir(root.path().join("src")).unwrap();
+        let safe = root.path().join("src/safe.rs");
+        let escaped = root.path().join("src/escaped.rs");
+        fs::write(&safe, "fn safe() { forbidden(); }").unwrap();
+        fs::write(
+            outside.path().join("outside.rs"),
+            "fn outside() { forbidden(); }",
+        )
+        .unwrap();
+        symlink(outside.path().join("outside.rs"), &escaped).unwrap();
+
+        let workspace = Workspace::open(root.path()).unwrap();
+        let rule = CustomRule {
+            id: "CUSTOM_FORBIDDEN".to_owned(),
+            contains: "forbidden".to_owned(),
+            message: "forbidden call".to_owned(),
+            severity: Severity::Warning,
+            kind: FindingKind::Recommendation,
+            extensions: vec!["rs".to_owned()],
+        };
+
+        let report = analyze(&[safe.clone(), escaped], &[rule], &workspace);
+
+        assert_eq!(report.status, AnalyzerStatus::Partial);
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].path.as_deref(), Some(safe.as_path()));
+        assert!(report
+            .message
+            .as_deref()
+            .is_some_and(|message| message.contains("could not securely read")));
     }
 }

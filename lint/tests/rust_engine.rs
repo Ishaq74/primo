@@ -148,3 +148,46 @@ fn missing_cargo_lockfile_is_reported_without_creating_or_modifying_one() {
     assert!(!directory.path().join("Cargo.lock").exists());
     assert_eq!(report.exit_code(false), 1);
 }
+
+#[cfg(unix)]
+#[test]
+fn symlinked_cargo_manifest_is_not_followed_during_native_analysis() {
+    use std::os::unix::fs::symlink;
+
+    let directory = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::create_dir_all(directory.path().join("src")).unwrap();
+    fs::write(
+        outside.path().join("Cargo.toml"),
+        "[package]\nname = \"outside-project\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    symlink(
+        outside.path().join("Cargo.toml"),
+        directory.path().join("Cargo.toml"),
+    )
+    .unwrap();
+    fs::write(
+        directory.path().join("src/lib.rs"),
+        "pub fn native_only() {}\n",
+    )
+    .unwrap();
+
+    let mut request = LintRequest::new(directory.path());
+    request.selection = Selection::Rust;
+    request.security_policy = SecurityPolicy::for_profile(SecurityProfile::Local)
+        .with_network_policy(NetworkPolicy::Allow);
+    request.execution_permission = ExecutionPermission::Granted;
+    let report = LintEngine::new().run(request).unwrap();
+
+    let rust = report
+        .analyzers
+        .iter()
+        .find(|analyzer| analyzer.analyzer == "rust")
+        .unwrap();
+    assert_eq!(rust.status, AnalyzerStatus::Partial);
+    assert!(rust
+        .message
+        .as_deref()
+        .is_some_and(|message| message.contains("no Cargo.toml")));
+}
