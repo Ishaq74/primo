@@ -237,6 +237,127 @@ impl std::error::Error for CgroupDirectoryOpenError {
     }
 }
 
+/// A single safe cgroup directory name, never a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CgroupChildName(std::ffi::CString);
+
+impl CgroupChildName {
+    pub(crate) fn new(value: &str) -> Result<Self, CgroupChildNameError> {
+        if value.is_empty()
+            || value.len() > 255
+            || value == "."
+            || value == ".."
+            || !value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        {
+            return Err(CgroupChildNameError::Invalid);
+        }
+        let value = std::ffi::CString::new(value).map_err(|_| CgroupChildNameError::Invalid)?;
+        Ok(Self(value))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CgroupChildNameError {
+    Invalid,
+}
+
+impl std::fmt::Display for CgroupChildNameError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("cgroup child name must be one safe ASCII path component")
+    }
+}
+
+impl std::error::Error for CgroupChildNameError {}
+
+/// Create and open one child cgroup relative to a retained parent directory.
+///
+/// This mutates cgroupfs by creating an empty child. The caller must establish
+/// that the parent is a delegated cgroup and must separately handle controller
+/// activation, no-internal-process constraints, limit writes/readback, process
+/// placement, and removal. No process is moved or started here.
+pub(crate) fn create_cgroup_child(
+    parent: &File,
+    name: &CgroupChildName,
+) -> Result<File, CgroupChildCreateError> {
+    // SAFETY: parent is a borrowed directory descriptor and the name is a
+    // validated, NUL-terminated single component.
+    let created = unsafe { libc::mkdirat(parent.as_raw_fd(), name.0.as_ptr(), 0o755) };
+    if created != 0 {
+        return Err(CgroupChildCreateError::Io(io::Error::last_os_error()));
+    }
+
+    // SAFETY: the same retained parent descriptor and validated component are
+    // used for a no-follow directory open. Ownership transfers on success.
+    let descriptor = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            name.0.as_ptr(),
+            libc::O_RDONLY
+                | libc::O_DIRECTORY
+                | libc::O_CLOEXEC
+                | libc::O_NOFOLLOW
+                | libc::O_NONBLOCK,
+        )
+    };
+    if descriptor < 0 {
+        let source = io::Error::last_os_error();
+        remove_cgroup_child(parent, name);
+        return Err(CgroupChildCreateError::Io(source));
+    }
+
+    // SAFETY: openat returned a new descriptor, transferred exactly once.
+    let child = unsafe { File::from_raw_fd(descriptor) };
+    let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: fstatfs initializes the structure on success.
+    if unsafe { libc::fstatfs(child.as_raw_fd(), filesystem.as_mut_ptr()) } != 0 {
+        let source = io::Error::last_os_error();
+        drop(child);
+        remove_cgroup_child(parent, name);
+        return Err(CgroupChildCreateError::Io(source));
+    }
+    // SAFETY: fstatfs succeeded and initialized the structure.
+    let filesystem = unsafe { filesystem.assume_init() };
+    const CGROUP2_SUPER_MAGIC: libc::c_long = 0x6367_7270;
+    if filesystem.f_type as libc::c_long != CGROUP2_SUPER_MAGIC {
+        drop(child);
+        remove_cgroup_child(parent, name);
+        return Err(CgroupChildCreateError::NotCgroup2);
+    }
+    Ok(child)
+}
+
+fn remove_cgroup_child(parent: &File, name: &CgroupChildName) {
+    // SAFETY: parent is borrowed and name is a validated single component.
+    // Removal is best-effort rollback of the empty directory created above.
+    unsafe { libc::unlinkat(parent.as_raw_fd(), name.0.as_ptr(), libc::AT_REMOVEDIR) };
+}
+
+#[derive(Debug)]
+pub(crate) enum CgroupChildCreateError {
+    NotCgroup2,
+    Io(io::Error),
+}
+
+impl std::fmt::Display for CgroupChildCreateError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotCgroup2 => formatter.write_str("created child is not on cgroup v2"),
+            Self::Io(source) => write!(formatter, "creating cgroup child: {source}"),
+        }
+    }
+}
+
+impl std::error::Error for CgroupChildCreateError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(source) => Some(source),
+            Self::NotCgroup2 => None,
+        }
+    }
+}
+
 /// Read-only observation of whether current credentials can open selected
 /// cgroup control files for writing. This does not prove mkdirat or quota writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -650,6 +771,44 @@ mod tests {
             ),
             Err(CgroupDirectoryOpenError::OutsideMount)
         ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cgroup_child_name_accepts_only_one_safe_component() {
+        for invalid in ["", ".", "..", "nested/name", "/absolute", "name\\0", "white space"] {
+            assert!(CgroupChildName::new(invalid).is_err(), "{invalid:?}");
+        }
+        assert!(CgroupChildName::new("primo-123_child.v1").is_ok());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn child_creation_refuses_non_cgroup_filesystem_and_rolls_back() {
+        let parent = tempdir().unwrap();
+        let parent_handle = File::open(parent.path()).unwrap();
+        let name = CgroupChildName::new("sandbox-test").unwrap();
+
+        assert!(matches!(
+            create_cgroup_child(&parent_handle, &name),
+            Err(CgroupChildCreateError::NotCgroup2)
+        ));
+        assert!(!parent.path().join("sandbox-test").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn child_creation_does_not_replace_an_existing_entry() {
+        let parent = tempdir().unwrap();
+        let parent_handle = File::open(parent.path()).unwrap();
+        let name = CgroupChildName::new("existing").unwrap();
+        fs::create_dir(parent.path().join("existing")).unwrap();
+
+        assert!(matches!(
+            create_cgroup_child(&parent_handle, &name),
+            Err(CgroupChildCreateError::Io(_))
+        ));
+        assert!(parent.path().join("existing").is_dir());
     }
 
     #[test]
