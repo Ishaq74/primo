@@ -671,6 +671,49 @@ impl std::error::Error for CgroupKillError {
     }
 }
 
+/// Confirm that cgroup.kill is available and writable before starting a payload.
+fn require_cgroup_kill_control(
+    cgroup_directory: &File,
+) -> Result<(), CgroupKillError> {
+    let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: fstatfs initializes the structure on success.
+    if unsafe { libc::fstatfs(cgroup_directory.as_raw_fd(), filesystem.as_mut_ptr()) } != 0 {
+        return Err(CgroupKillError::Io {
+            path: PathBuf::from("."),
+            source: io::Error::last_os_error(),
+        });
+    }
+    // SAFETY: fstatfs succeeded and initialized the structure.
+    let filesystem = unsafe { filesystem.assume_init() };
+    const CGROUP2_SUPER_MAGIC: libc::c_long = 0x6367_7270;
+    if filesystem.f_type as libc::c_long != CGROUP2_SUPER_MAGIC {
+        return Err(CgroupKillError::NotCgroup2);
+    }
+
+    let path = PathBuf::from("cgroup.kill");
+    let control = std::ffi::CString::new("cgroup.kill")
+        .expect("static control name contains no NUL");
+    // SAFETY: directory is borrowed and the fixed control name is NUL-terminated.
+    // O_NOFOLLOW prevents a symlink from redirecting the control-file lookup.
+    let descriptor = unsafe {
+        libc::openat(
+            cgroup_directory.as_raw_fd(),
+            control.as_ptr(),
+            libc::O_WRONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+        )
+    };
+    if descriptor < 0 {
+        let source = io::Error::last_os_error();
+        if source.kind() == io::ErrorKind::NotFound {
+            return Err(CgroupKillError::Unsupported);
+        }
+        return Err(CgroupKillError::Io { path, source });
+    }
+    // SAFETY: openat returned a new descriptor, transferred exactly once.
+    drop(unsafe { File::from_raw_fd(descriptor) });
+    Ok(())
+}
+
 /// Spawn Bubblewrap with its exec barrier closed, place its PID in the target
 /// cgroup, verify membership, and only then release the barrier.
 ///
@@ -693,6 +736,9 @@ pub(crate) fn spawn_blocked_bubblewrap(
     }) {
         return Err(CgroupBlockedLaunchError::CallerOwnsBlockFd);
     }
+
+    require_cgroup_kill_control(cgroup_directory)
+        .map_err(CgroupBlockedLaunchError::TeardownUnavailable)?;
 
     let separator = arguments
         .iter()
@@ -735,6 +781,7 @@ pub(crate) fn spawn_blocked_bubblewrap(
 pub(crate) enum CgroupBlockedLaunchError {
     ExecutableMustBeAbsolute,
     CallerOwnsBlockFd,
+    TeardownUnavailable(CgroupKillError),
     Spawn(io::Error),
     Placement(CgroupProcessPlacementError),
     Release(io::Error),
@@ -745,6 +792,7 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
         match self {
             Self::ExecutableMustBeAbsolute => formatter.write_str("Bubblewrap executable path must be absolute"),
             Self::CallerOwnsBlockFd => formatter.write_str("caller must not supply --block-fd; the launcher owns it"),
+            Self::TeardownUnavailable(source) => write!(formatter, "safe cgroup teardown is unavailable: {source}"),
             Self::Spawn(source) => write!(formatter, "spawning blocked Bubblewrap: {source}"),
             Self::Placement(source) => write!(formatter, "placing blocked Bubblewrap in cgroup: {source}"),
             Self::Release(source) => write!(formatter, "releasing Bubblewrap exec barrier: {source}"),
@@ -757,6 +805,7 @@ impl std::error::Error for CgroupBlockedLaunchError {
         match self {
             Self::Spawn(source) | Self::Release(source) => Some(source),
             Self::Placement(source) => Some(source),
+            Self::TeardownUnavailable(source) => Some(source),
             _ => None,
         }
     }
@@ -1804,8 +1853,8 @@ mod tests {
         );
         assert!(matches!(
             result,
-            Err(CgroupBlockedLaunchError::Placement(
-                CgroupProcessPlacementError::NotCgroup2
+            Err(CgroupBlockedLaunchError::TeardownUnavailable(
+                CgroupKillError::NotCgroup2
             ))
         ));
         assert!(!marker.exists(), "payload must not pass the closed barrier");
