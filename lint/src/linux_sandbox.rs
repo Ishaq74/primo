@@ -1362,12 +1362,17 @@ fn cleanup_bootstrap_failure(
 /// The parent verifies that both processes inherited cgroup membership. It
 /// then waits until the sandbox child is blocked in the post-setup block-fd
 /// read, verifies the final mount namespace, and only then releases the payload. Any failure after spawn triggers cgroup teardown and reaping.
+pub(crate) struct BlockedBubblewrap {
+    child: Child,
+    watchdog: CgroupWatchdog,
+}
+
 pub(crate) fn spawn_blocked_bubblewrap(
     executable: &Path,
     mount_plan: &MountPlan,
     arguments: &[std::ffi::OsString],
     cgroup_directory: &File,
-) -> Result<Child, CgroupBlockedLaunchError> {
+) -> Result<BlockedBubblewrap, CgroupBlockedLaunchError> {
     if !executable.is_absolute() {
         return Err(CgroupBlockedLaunchError::ExecutableMustBeAbsolute);
     }
@@ -1472,6 +1477,7 @@ pub(crate) fn spawn_blocked_bubblewrap(
     let executable_path =
         PathBuf::from(format!("/proc/self/fd/{}", executable_handle.as_raw_fd()));
     let _version = probe_bubblewrap_version(&executable_handle)?;
+    let mut watchdog = spawn_cgroup_watchdog(cgroup_directory)?;
 
     // The cgroup-procs pre-exec hook places the Bubblewrap monitor in the
     // target cgroup before exec. The sandbox child inherits that membership.
@@ -1521,7 +1527,7 @@ pub(crate) fn spawn_blocked_bubblewrap(
 
     if let Err(error) = verify_process_in_cgroup(cgroup_directory, child.id()) {
         let primary = CgroupBlockedLaunchError::Placement(error);
-        return Err(cleanup_bootstrap_failure(&mut child, cgroup_directory, primary));
+        return Err(cleanup_bootstrap_failure(&mut child, cgroup_directory, &mut watchdog, primary));
     }
 
     let sandbox_pid = match read_bubblewrap_child_pid(&mut info_reader, child.id()) {
@@ -1530,19 +1536,21 @@ pub(crate) fn spawn_blocked_bubblewrap(
             return Err(cleanup_bootstrap_failure(
                 &mut child,
                 cgroup_directory,
+                &mut watchdog,
                 error,
             ));
         }
     };
     if let Err(error) = verify_process_in_cgroup(cgroup_directory, sandbox_pid) {
         let primary = CgroupBlockedLaunchError::SandboxProcessPlacement(error);
-        return Err(cleanup_bootstrap_failure(&mut child, cgroup_directory, primary));
+        return Err(cleanup_bootstrap_failure(&mut child, cgroup_directory, &mut watchdog, primary));
     }
 
     if let Err(error) = wait_for_bubblewrap_barrier(sandbox_pid) {
         return Err(cleanup_bootstrap_failure(
             &mut child,
             cgroup_directory,
+            &mut watchdog,
             error,
         ));
     }
@@ -1551,6 +1559,16 @@ pub(crate) fn spawn_blocked_bubblewrap(
         return Err(cleanup_bootstrap_failure(
             &mut child,
             cgroup_directory,
+            &mut watchdog,
+            error,
+        ));
+    }
+
+    if let Err(error) = watchdog.ensure_running() {
+        return Err(cleanup_bootstrap_failure(
+            &mut child,
+            cgroup_directory,
+            &mut watchdog,
             error,
         ));
     }
@@ -1564,10 +1582,10 @@ pub(crate) fn spawn_blocked_bubblewrap(
     };
     if let Err(source) = release {
         let primary = CgroupBlockedLaunchError::Release(source);
-        return Err(cleanup_bootstrap_failure(&mut child, cgroup_directory, primary));
+        return Err(cleanup_bootstrap_failure(&mut child, cgroup_directory, &mut watchdog, primary));
     }
     drop(child.stdin.take());
-    Ok(child)
+    Ok(BlockedBubblewrap { child, watchdog })
 }
 
 /// Supervise a launched Bubblewrap process and its complete cgroup subtree.
