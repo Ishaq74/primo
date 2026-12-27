@@ -1194,6 +1194,11 @@ pub(crate) fn spawn_blocked_bubblewrap(
         return Err(CgroupBlockedLaunchError::CallerOwnsMounts);
     }
 
+    let executable_handle = open_trusted_bubblewrap(executable)?;
+    let executable_path =
+        PathBuf::from(format!("/proc/self/fd/{}", executable_handle.as_raw_fd()));
+    let _version = probe_bubblewrap_version(&executable_handle)?;
+
     ensure_mount_sources_have_no_submounts(mount_plan)?;
     validate_sandbox_cgroup(cgroup_directory)
         .map_err(CgroupBlockedLaunchError::TeardownUnavailable)?;
@@ -1234,7 +1239,7 @@ pub(crate) fn spawn_blocked_bubblewrap(
     launch_arguments.append(&mut mount_arguments);
     launch_arguments.extend_from_slice(arguments);
 
-    let mut command = Command::new(executable);
+    let mut command = Command::new(&executable_path);
     command
         .args(&launch_arguments)
         .env_clear()
@@ -2530,6 +2535,7 @@ fn open_trusted_bubblewrap(executable: &Path) -> Result<File, CgroupBlockedLaunc
             descriptor,
         ));
     }
+    set_descriptor_close_on_exec(descriptor)?;
 
     let metadata = file.metadata().map_err(|source| {
         CgroupBlockedLaunchError::ExecutableOpen {
