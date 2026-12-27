@@ -1761,12 +1761,13 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
                 source.display()
             ),
             Self::TeardownUnavailable(source) => write!(formatter, "safe cgroup teardown is unavailable: {source}"),
-            Self::InheritedDescriptorReserved(descriptor) => write!(formatter, "inherited directory descriptor {descriptor} overlaps standard I/O"),
+            Self::InheritedDescriptorReserved(descriptor) => write!(formatter, "inherited descriptor {descriptor} overlaps standard I/O"),
             Self::InheritedDescriptorNotDirectory(descriptor) => write!(formatter, "inherited descriptor {descriptor} does not refer to a directory"),
-            Self::InvalidInheritedDescriptor { descriptor, source } => write!(formatter, "checking inherited directory descriptor {descriptor}: {source}"),
-            Self::InheritedDescriptorNotCloseOnExec(descriptor) => write!(formatter, "inherited directory descriptor {descriptor} must be close-on-exec in the parent"),
+            Self::InvalidInheritedDescriptor { descriptor, source } => write!(formatter, "checking inherited descriptor {descriptor}: {source}"),
+            Self::InheritedDescriptorNotCloseOnExec(descriptor) => write!(formatter, "inherited descriptor {descriptor} must be close-on-exec in the parent"),
             Self::Spawn(source) => write!(formatter, "spawning blocked Bubblewrap: {source}"),
-            Self::Placement(source) => write!(formatter, "placing blocked Bubblewrap in cgroup: {source}"),
+            Self::Placement(source) => write!(formatter, "placing Bubblewrap monitor in cgroup: {source}"),
+            Self::SandboxProcessPlacement(source) => write!(formatter, "placing Bubblewrap sandbox process in cgroup: {source}"),
             Self::Release(source) => write!(formatter, "releasing Bubblewrap exec barrier: {source}"),
         }
     }
