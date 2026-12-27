@@ -397,8 +397,7 @@ impl Workspace {
         Ok(names)
     }
 
-    /// Returns whether a regular file or directory exists at a workspace path.
-    ///
+    /// Returns whether a regular file or directory exists at a workspace path.    ///
     /// Symlinks and special files are deliberately treated as absent. Unix
     /// metadata is obtained relative to the pinned directory handle, never by
     /// resolving the candidate through the process working directory.
@@ -797,8 +796,7 @@ impl Workspace {
             }
         };
         let named_temporary_metadata = match named_temporary.metadata() {
-            Ok(metadata) => metadata,
-            Err(error) => {
+            Ok(metadata) => metadata,            Err(error) => {
                 return Err(cleanup_temporary_after_error(
                     &directory,
                     &temporary_name,                    &temporary,
@@ -1197,7 +1195,6 @@ mod tests {
         fs::write(&path, "concurrent replacement").unwrap();
         let parent = File::open(directory.path()).unwrap();
         let name = CString::new(".primo-fix-temp").unwrap();
-
         let error = cleanup_temporary_after_error(
             &parent,
             &name,            &opened,
@@ -1293,7 +1290,7 @@ mod tests {
 
         let workspace = Workspace::open(&alias.join("project")).unwrap();
 
-        assert_eq!(workspace.root_path(), root);
+        assert_eq!(workspace.root_path(), root.as_path());
     }
 
     #[cfg(unix)]
