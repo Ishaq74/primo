@@ -428,8 +428,8 @@ Tests requis avant intégration au lanceur :
 
 Le lanceur `spawn_blocked_bubblewrap` accepte maintenant une liste explicite
 de `File` à hériter. Avant le spawn, il vérifie que chaque handle désigne un
-répertoire, que son FD n'est pas 0/1/2, qu'il n'est pas fourni deux fois et
-qu'il est encore `CLOEXEC` dans le parent. Dans le `pre_exec` du seul enfant,
+répertoire, que son FD n'est pas 0/1/2 et qu'il est encore `CLOEXEC`
+dans le parent. Dans le `pre_exec` du seul enfant,
 il retire `FD_CLOEXEC` uniquement pour cette liste. Le parent ne modifie donc
 jamais les flags de ses propres handles ; les autres descripteurs ne sont pas
 rendus héritables par ce helper. Une erreur de validation refuse le spawn.
