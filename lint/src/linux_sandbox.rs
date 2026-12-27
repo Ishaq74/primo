@@ -2746,6 +2746,60 @@ mod tests {
     }
 
     #[test]
+    fn bubblewrap_info_pipe_yields_the_distinct_sandbox_child_pid() {
+        let (mut reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        writer
+            .write_all(br#"{"child-pid": 4242, "userns": 1}"#)
+            .unwrap();
+        drop(writer);
+
+        assert_eq!(read_bubblewrap_child_pid(&mut reader, 4241).unwrap(), 4242);
+    }
+
+    #[test]
+    fn bubblewrap_info_pipe_rejects_invalid_or_monitor_pid_values() {
+        let (mut reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        writer.write_all(br#"{"child-pid": 4241}"#).unwrap();
+        drop(writer);
+        assert!(matches!(
+            read_bubblewrap_child_pid(&mut reader, 4241),
+            Err(CgroupBlockedLaunchError::InvalidBubblewrapInfo)
+        ));
+
+        let (mut reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        writer.write_all(b"not-json").unwrap();
+        drop(writer);
+        assert!(matches!(
+            read_bubblewrap_child_pid(&mut reader, 4241),
+            Err(CgroupBlockedLaunchError::InvalidBubblewrapInfo)
+        ));
+    }
+
+    #[test]
+    fn additional_bootstrap_descriptors_are_inherited_only_by_the_child() {
+        use std::os::fd::AsRawFd;
+
+        let (reader, _writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let descriptor = reader.as_raw_fd();
+        set_descriptor_close_on_exec(descriptor).unwrap();
+
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            "test -e /proc/self/fd/$1",
+            "sh",
+            &descriptor.to_string(),
+        ]);
+        configure_inherited_descriptors(&mut command, &[], &[descriptor]).unwrap();
+        assert!(command.status().unwrap().success());
+
+        // SAFETY: reader still owns the descriptor.
+        let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
+        assert!(flags >= 0);
+        assert_ne!(flags & libc::FD_CLOEXEC, 0);
+    }
+
+    #[test]
     fn barrier_probe_recognizes_only_read_from_fd_zero() {
         let read_syscall = libc::SYS_read as u64;
         assert!(is_blocked_on_bubblewrap_barrier(&format!(
