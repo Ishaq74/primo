@@ -1096,6 +1096,29 @@ impl Drop for CgroupWatchdog {
     }
 }
 
+impl Drop for CgroupWatchdog {
+    fn drop(&mut self) {
+        // Closing an armed control socket tells the helper to kill the cgroup.
+        // Reap it as well so an early-return path cannot leave a zombie.
+        self.disarm_writer.take();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match self.process.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Ok(None) | Err(_) => {
+                    let _ = self.process.kill();
+                    let _ = self.process.wait();
+                    return;
+                }
+            }
+        }
+    }
+}
+
 impl CgroupWatchdog {
     fn ensure_running(&mut self) -> Result<(), CgroupBlockedLaunchError> {
         match self
