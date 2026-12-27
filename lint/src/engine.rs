@@ -622,6 +622,41 @@ fn write_fix_recovery_manifest(
     Ok(())
 }
 
+#[cfg(all(test, unix))]
+mod recovery_manifest_tests {
+    use super::*;
+    use std::os::unix::ffi::OsStringExt;
+
+    #[test]
+    fn manifest_maps_non_utf8_workspace_paths_to_recovery_files() {
+        let workspace_root = tempfile::tempdir().unwrap();
+        let recovery_root = tempfile::tempdir().unwrap();
+        let backup_root = recovery_root.path().join("files");
+        fs::create_dir(&backup_root).unwrap();
+
+        let filename = std::ffi::OsString::from_vec(b"source-\\xff.rs".to_vec());
+        let source_path = workspace_root.path().join(filename);
+        fs::write(&source_path, "original").unwrap();
+        let workspace = Workspace::open(workspace_root.path()).unwrap();
+        let relative = workspace.relative_path(&source_path).unwrap();
+        let backup_path = backup_root.join(&relative);
+        fs::write(&backup_path, "original").unwrap();
+
+        write_fix_recovery_manifest(
+            recovery_root.path(),
+            &backup_root,
+            &workspace,
+            &[(source_path, backup_path)],
+        )
+        .unwrap();
+
+        let manifest = fs::read_to_string(recovery_root.path().join("manifest.tsv")).unwrap();
+        let encoded = encode_recovery_path(&relative);
+        assert!(manifest.starts_with("PRIMO_FIX_RECOVERY\\t1\\n"));
+        assert!(manifest.contains(&format!("file\\t{encoded}\\t{encoded}\\t8")));
+    }
+}
+
 #[cfg(unix)]
 fn commit_staged_fixes(
     staged: Vec<(PathBuf, String, String, usize)>,
