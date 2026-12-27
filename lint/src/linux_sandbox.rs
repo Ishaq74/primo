@@ -5,6 +5,7 @@
 //! limits. Those properties require a separate guarded setup and read-back
 //! phase before any untrusted process is allowed to execute.
 
+use crate::linux_sandbox_plan::MountPlan;
 use std::{
     collections::BTreeSet,
     fs,
