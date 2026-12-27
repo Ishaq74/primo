@@ -165,6 +165,20 @@ fn run_sandbox_watchdog(
         eprintln!("primo: watchdog descriptor is not cgroup.kill");
         return 2;
     }
+    // SAFETY: fstat receives a live descriptor and a valid output pointer.
+    let mut kill_stat = unsafe { std::mem::zeroed::<libc::stat>() };
+    if unsafe { libc::fstat(kill_fd, &mut kill_stat) } < 0
+        || kill_stat.st_mode & libc::S_IFMT != libc::S_IFREG
+    {
+        eprintln!("primo: watchdog cgroup.kill descriptor is not a control file");
+        return 2;
+    }
+    // SAFETY: F_GETFL reads flags from the validated live descriptor.
+    let kill_flags = unsafe { libc::fcntl(kill_fd, libc::F_GETFL) };
+    if kill_flags < 0 || kill_flags & libc::O_ACCMODE != libc::O_WRONLY {
+        eprintln!("primo: watchdog cgroup.kill descriptor is not write-only");
+        return 2;
+    }
 
     // SAFETY: fstat receives a live descriptor and a valid output pointer.
     let mut control_stat = unsafe { std::mem::zeroed::<libc::stat>() };
