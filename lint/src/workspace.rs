@@ -608,6 +608,14 @@ impl Workspace {
                 "refusing to replace a file with multiple hard links",
             ));
         }
+        // Respect an explicitly read-only owner mode even though replacing a
+        // directory entry could otherwise bypass the file's write permission.
+        if original_metadata.mode() & 0o200 == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "refusing to apply an automatic fix to a read-only file",
+            ));
+        }
         // Replacing a file owned by another user would silently change its
         // ownership. Refuse rather than claim metadata preservation we cannot
         // guarantee without elevated privileges.
