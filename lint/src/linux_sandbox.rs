@@ -2122,6 +2122,45 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn mountinfo_parser_finds_nested_mounts_and_decodes_escaped_paths() {
+        let mountinfo = concat!(
+            "20 1 0:1 / / rw - ext4 /dev/root rw\n",
+            "21 20 0:2 / /workspace rw - ext4 /dev/workspace rw\n",
+            "22 21 0:3 / /workspace/cache\\040data rw - tmpfs tmpfs rw\n",
+            "23 20 0:4 / /workspace-old rw - ext4 /dev/other rw\n",
+        );
+
+        assert_eq!(
+            find_nested_mount_points(mountinfo, Path::new("/workspace")).unwrap(),
+            vec![PathBuf::from("/workspace/cache data")]
+        );
+    }
+
+    #[test]
+    fn mountinfo_parser_ignores_source_and_ancestor_mounts() {
+        let mountinfo = concat!(
+            "20 1 0:1 / / rw - ext4 /dev/root rw\n",
+            "21 20 0:2 / /workspace rw - ext4 /dev/workspace rw\n",
+        );
+
+        assert!(find_nested_mount_points(mountinfo, Path::new("/workspace"))
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn mountinfo_parser_rejects_empty_or_malformed_input() {
+        assert_eq!(
+            find_nested_mount_points("", Path::new("/workspace")),
+            Err(CgroupProbeError::InvalidMountInfo)
+        );
+        assert_eq!(
+            find_nested_mount_points("not mountinfo", Path::new("/workspace")),
+            Err(CgroupProbeError::InvalidMountInfo)
+        );
+    }
+
+    #[test]
     fn bubblewrap_fd_mounts_require_version_0_12_or_newer() {
         let minimum = BubblewrapVersion::parse("bubblewrap 0.12.0").unwrap();
         assert_eq!(minimum.require_fd_mount_support(), Ok(()));
