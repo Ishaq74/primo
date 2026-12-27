@@ -1672,6 +1672,40 @@ pub(crate) struct BlockedBubblewrap {
     watchdog: CgroupWatchdog,
 }
 
+impl Drop for BlockedBubblewrap {
+    fn drop(&mut self) {
+        // An early return from supervision must not drop Child while it is
+        // still running. Closing the watchdog channel requests a subtree kill;
+        // wait for that helper before the direct-child reap attempt.
+        self.watchdog.disarm_writer.take();
+        let _ = self.watchdog.process.wait();
+
+        let reap_until = Instant::now() + Duration::from_secs(5);
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) if Instant::now() < reap_until => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Ok(None) | Err(_) => break,
+            }
+        }
+
+        // The watchdog may have failed to terminate the subtree. Make one
+        // last bounded attempt to terminate and reap the direct Bubblewrap
+        // process; this does not claim that descendants have been removed.
+        let _ = self.child.kill();
+        let reap_until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < reap_until {
+            match self.child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => thread::sleep(Duration::from_millis(10)),
+                Err(_) => return,
+            }
+        }
+    }
+}
+
 pub(crate) fn spawn_blocked_bubblewrap(
     executable: &Path,
     mount_plan: &MountPlan,
