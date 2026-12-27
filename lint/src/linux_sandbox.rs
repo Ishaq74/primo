@@ -12,11 +12,11 @@ use crate::{
 use std::{
     collections::BTreeSet,
     fs,
-    fs::File,
+    fs::{File, OpenOptions},
     io::{self, Read, Write},
     os::{
         fd::{AsRawFd, FromRawFd, RawFd},
-        unix::fs::MetadataExt,
+        unix::fs::{MetadataExt, OpenOptionsExt},
     },
     path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -32,6 +32,7 @@ const REQUIRED_CONTROLLERS: [&str; 2] = ["memory", "pids"];
 const MAX_CGROUP_CONTROL_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PROC_METADATA_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_BUBBLEWRAP_INFO_BYTES: usize = 4096;
+const MAX_BUBBLEWRAP_VERSION_BYTES: usize = 256;
 
 /// Bubblewrap release version parsed from its bounded --version output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -2482,6 +2483,126 @@ fn mount_options_match_access(options: &str, access: MountAccess) -> bool {
         MountAccess::ReadOnly => is_read_only && !is_read_write,
         MountAccess::ReadWrite => is_read_write && !is_read_only,
     }
+}
+
+fn open_trusted_bubblewrap(executable: &Path) -> Result<File, CgroupBlockedLaunchError> {
+    if !executable.is_absolute() {
+        return Err(CgroupBlockedLaunchError::ExecutableMustBeAbsolute);
+    }
+    let canonical = fs::canonicalize(executable).map_err(|source| {
+        CgroupBlockedLaunchError::ExecutableOpen {
+            path: executable.to_path_buf(),
+            source,
+        }
+    })?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&canonical)
+        .map_err(|source| CgroupBlockedLaunchError::ExecutableOpen {
+            path: canonical.clone(),
+            source,
+        })?;
+    let descriptor = file.as_raw_fd();
+    if descriptor <= libc::STDERR_FILENO {
+        return Err(CgroupBlockedLaunchError::ExecutableDescriptorReserved(
+            descriptor,
+        ));
+    }
+
+    let metadata = file.metadata().map_err(|source| {
+        CgroupBlockedLaunchError::ExecutableOpen {
+            path: canonical.clone(),
+            source,
+        }
+    })?;
+    let mode = metadata.mode();
+    if !metadata.file_type().is_file()
+        || metadata.uid() != 0
+        || mode & 0o022 != 0
+        || mode & (libc::S_ISUID | libc::S_ISGID) != 0
+        || mode & 0o111 == 0
+    {
+        return Err(CgroupBlockedLaunchError::ExecutableNotTrusted(canonical));
+    }
+    Ok(file)
+}
+
+fn probe_bubblewrap_version(
+    executable: &File,
+) -> Result<BubblewrapVersion, CgroupBlockedLaunchError> {
+    let executable_path =
+        PathBuf::from(format!("/proc/self/fd/{}", executable.as_raw_fd()));
+    let mut child = Command::new(executable_path)
+        .arg("--version")
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(CgroupBlockedLaunchError::VersionProbe)?;
+    let mut stdout = child.stdout.take().ok_or_else(|| {
+        let _ = child.kill();
+        let _ = child.wait();
+        CgroupBlockedLaunchError::VersionProbe(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "Bubblewrap version probe did not create stdout",
+        ))
+    })?;
+    if let Err(source) = set_pipe_nonblocking(stdout.as_raw_fd()) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(CgroupBlockedLaunchError::VersionProbe(source));
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut output = Vec::new();
+    let mut buffer = [0_u8; 128];
+    loop {
+        match stdout.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => {
+                output.extend_from_slice(&buffer[..read]);
+                if output.len() > MAX_BUBBLEWRAP_VERSION_BYTES {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(CgroupBlockedLaunchError::VersionOutputTooLarge);
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(CgroupBlockedLaunchError::VersionTimeout);
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(source) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(CgroupBlockedLaunchError::VersionProbe(source));
+            }
+        }
+    }
+
+    let status = child
+        .wait()
+        .map_err(CgroupBlockedLaunchError::VersionProbe)?;
+    if !status.success() {
+        return Err(CgroupBlockedLaunchError::VersionCommandFailed(
+            status.code(),
+        ));
+    }
+    let output = String::from_utf8(output)
+        .map_err(|_| CgroupBlockedLaunchError::InvalidBubblewrapVersionOutput)?;
+    let version = BubblewrapVersion::parse(&output)
+        .map_err(CgroupBlockedLaunchError::BubblewrapVersion)?;
+    version
+        .require_fd_mount_support()
+        .map_err(CgroupBlockedLaunchError::BubblewrapVersion)?;
+    Ok(version)
 }
 
 fn set_descriptor_close_on_exec(descriptor: RawFd) -> Result<(), CgroupBlockedLaunchError> {
