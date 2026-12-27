@@ -135,6 +135,95 @@ pub(crate) fn probe_cgroup_v2(proc_root: &Path) -> Result<CgroupV2Probe, CgroupP
     })
 }
 
+/// Open the discovered cgroup directory relative to a retained filesystem-root
+/// descriptor. openat2 resolves the complete path beneath that descriptor and
+/// refuses symlinks and magic links in every component.
+pub(crate) fn open_cgroup_directory(
+    filesystem_root: &File,
+    mount_point: &Path,
+    current_cgroup: &Path,
+) -> Result<File, CgroupDirectoryOpenError> {
+    if !is_normalized_absolute_path(mount_point)
+        || !is_normalized_absolute_path(current_cgroup)
+    {
+        return Err(CgroupDirectoryOpenError::InvalidPath);
+    }
+    let relative_cgroup = current_cgroup
+        .strip_prefix(mount_point)
+        .map_err(|_| CgroupDirectoryOpenError::OutsideMount)?;
+    let relative_path = mount_point
+        .strip_prefix("/")
+        .map_err(|_| CgroupDirectoryOpenError::InvalidPath)?
+        .join(relative_cgroup);
+    let relative_path = if relative_path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        relative_path.as_path()
+    };
+    if relative_path.components().any(|component| {
+        !matches!(component, Component::Normal(_) | Component::CurDir)
+    }) {
+        return Err(CgroupDirectoryOpenError::InvalidPath);
+    }
+
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(relative_path.as_os_str().as_bytes())
+        .map_err(|_| CgroupDirectoryOpenError::InvalidPath)?;
+    #[repr(C)]
+    struct OpenHow { flags: u64, mode: u64, resolve: u64 }
+    const RESOLVE_NO_MAGICLINKS: u64 = 0x02;
+    const RESOLVE_NO_SYMLINKS: u64 = 0x04;
+    const RESOLVE_BENEATH: u64 = 0x08;
+    let how = OpenHow {
+        flags: (libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) as u64,
+        mode: 0,
+        resolve: RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS,
+    };
+
+    // SAFETY: the root descriptor and syscall inputs remain valid for the call.
+    // A successful descriptor is owned exactly once below.
+    let descriptor = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            filesystem_root.as_raw_fd(),
+            path.as_ptr(),
+            &how,
+            std::mem::size_of::<OpenHow>(),
+        )
+    } as libc::c_int;
+    if descriptor < 0 {
+        return Err(CgroupDirectoryOpenError::Io(io::Error::last_os_error()));
+    }
+    // SAFETY: openat2 returned a new descriptor and ownership is transferred once.
+    Ok(unsafe { File::from_raw_fd(descriptor) })
+}
+
+#[derive(Debug)]
+pub(crate) enum CgroupDirectoryOpenError {
+    InvalidPath,
+    OutsideMount,
+    Io(io::Error),
+}
+
+impl std::fmt::Display for CgroupDirectoryOpenError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidPath => formatter.write_str("cgroup directory path is not normalized"),
+            Self::OutsideMount => formatter.write_str("cgroup directory is outside its mount"),
+            Self::Io(source) => write!(formatter, "opening cgroup directory: {source}"),
+        }
+    }
+}
+
+impl std::error::Error for CgroupDirectoryOpenError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(source) => Some(source),
+            _ => None,
+        }
+    }
+}
+
 /// The subset of policy limits that cgroup v2 can enforce directly with
 /// the controllers required by the current resource-limit plan.
 ///
@@ -445,6 +534,44 @@ mod tests {
         );
     }
     #[test]
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn opens_cgroup_beneath_root_and_rejects_symlink_components() {
+        use std::os::unix::fs::symlink;
+        let root = tempdir().unwrap();
+        let mount = root.path().join("sys/fs/cgroup");
+        let child = mount.join("user.slice/session-1");
+        fs::create_dir_all(&child).unwrap();
+        let root_handle = File::open(root.path()).unwrap();
+        let opened = open_cgroup_directory(&root_handle, &mount, &child).unwrap();
+        assert!(opened.metadata().unwrap().is_dir());
+
+        let outside = tempdir().unwrap();
+        let link = root.path().join("redirect");
+        symlink(outside.path(), &link).unwrap();
+        let escaped_mount = link.join("cgroup");
+        let escaped_cgroup = escaped_mount.join("child");
+        assert!(matches!(
+            open_cgroup_directory(&root_handle, &escaped_mount, &escaped_cgroup),
+            Err(CgroupDirectoryOpenError::Io(_))
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn refuses_cgroup_directory_outside_mount_before_opening() {
+        let root = tempdir().unwrap();
+        let root_handle = File::open(root.path()).unwrap();
+        assert!(matches!(
+            open_cgroup_directory(
+                &root_handle,
+                Path::new("/sys/fs/cgroup"),
+                Path::new("/sys/fs/other"),
+            ),
+            Err(CgroupDirectoryOpenError::OutsideMount)
+        ));
+    }
+
     fn cgroup_limit_plan_uses_policy_memory_and_process_limits() {
         let limits = crate::security::ResourceLimits {
             wall_time_seconds: 31,
