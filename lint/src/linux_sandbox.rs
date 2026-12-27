@@ -2298,7 +2298,7 @@ fn ensure_mount_sources_have_no_submounts(
             .map_err(CgroupBlockedLaunchError::MountInfoProbe)?;
         if !nested.is_empty() {
             return Err(CgroupBlockedLaunchError::NestedSourceMounts {
-                source: mount.source().to_path_buf(),
+                source: pinned_path,
                 mount_points: nested,
             });
         }
