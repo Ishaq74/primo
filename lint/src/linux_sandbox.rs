@@ -797,13 +797,31 @@ pub(crate) fn probe_cgroup_controller_readiness(
 /// this call's successful activations are disabled, in reverse order. A
 /// rollback failure is reported alongside the original failure. The kernel
 /// rechecks the no-internal-process rule for every write.
+/// Owns only the controller activations performed by one setup operation.
+///
+/// Release is explicit and fallible: callers must first empty/remove their
+/// execution child cgroups, then call release before dismantling the management
+/// cgroup. Drop cannot safely perform this I/O or report cleanup failures.
+pub(crate) struct CgroupControllerLease {
+    activated: Vec<&'static str>,
+}
+
+impl CgroupControllerLease {
+    pub(crate) fn release(
+        self,
+        parent: &File,
+    ) -> Result<(), CgroupControllerActivationError> {
+        release_controller_activations(parent, &self.activated)
+    }
+}
+
 pub(crate) fn enable_required_cgroup_controllers(
     parent: &File,
-) -> Result<(), CgroupControllerActivationError> {
+) -> Result<CgroupControllerLease, CgroupControllerActivationError> {
     let readiness = probe_cgroup_controller_readiness(parent)
         .map_err(CgroupControllerActivationError::Readiness)?;
     if readiness.required_controllers_already_enabled() {
-        return Ok(());
+        return Ok(CgroupControllerLease { activated: Vec::new() });
     }
     if !readiness.may_enable_required_controllers() {
         return Err(CgroupControllerActivationError::NotReady {
@@ -824,11 +842,57 @@ pub(crate) fn enable_required_cgroup_controllers(
     }
 
     let verification = match probe_cgroup_controller_readiness(parent) {
-        Ok(verified) if verified.required_controllers_already_enabled() => return Ok(()),
+        Ok(verified) if verified.required_controllers_already_enabled() => {
+            return Ok(CgroupControllerLease { activated });
+        },
         Ok(_) => CgroupControllerActivationError::Verification,
         Err(source) => CgroupControllerActivationError::Readiness(source),
     };
     Err(rollback_controller_activations(parent, &activated, verification))
+}
+
+fn release_controller_activations(
+    parent: &File,
+    activated: &[&'static str],
+) -> Result<(), CgroupControllerActivationError> {
+    if activated.is_empty() {
+        return Ok(());
+    }
+
+    // Do not write based on stale ownership assumptions. A caller must
+    // exclusively control this parent for the whole lease lifetime.
+    let before = probe_cgroup_controller_readiness(parent)
+        .map_err(|error| CgroupControllerActivationError::Release {
+            failures: vec![CgroupControllerActivationError::Readiness(error)],
+        })?;
+
+    let mut failures = Vec::new();
+    for controller in activated.iter().rev() {
+        if before.enabled_for_children.contains(*controller) {
+            if let Err(error) = write_controller_command(parent, *controller, false) {
+                failures.push(error);
+            }
+        }
+    }
+
+    match probe_cgroup_controller_readiness(parent) {
+        Ok(current) => {
+            for controller in activated {
+                if current.enabled_for_children.contains(*controller) {
+                    failures.push(CgroupControllerActivationError::RollbackVerification(
+                        (*controller).to_owned(),
+                    ));
+                }
+            }
+        }
+        Err(error) => failures.push(CgroupControllerActivationError::Readiness(error)),
+    }
+
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(CgroupControllerActivationError::Release { failures })
+    }
 }
 
 fn rollback_controller_activations(
@@ -936,6 +1000,9 @@ pub(crate) enum CgroupControllerActivationError {
         cause: Box<CgroupControllerActivationError>,
         failures: Vec<CgroupControllerActivationError>,
     },
+    Release {
+        failures: Vec<CgroupControllerActivationError>,
+    },
 }
 
 impl std::fmt::Display for CgroupControllerActivationError {
@@ -953,6 +1020,14 @@ impl std::fmt::Display for CgroupControllerActivationError {
             Self::RollbackVerification(controller) => write!(formatter, "controller {controller} remained enabled after rollback"),
             Self::Rollback { cause, failures } => {
                 write!(formatter, "{cause}; rollback also had {} failure(s): ", failures.len())?;
+                for (index, failure) in failures.iter().enumerate() {
+                    if index > 0 { formatter.write_str("; ")?; }
+                    write!(formatter, "{failure}")?;
+                }
+                Ok(())
+            }
+            Self::Release { failures } => {
+                write!(formatter, "releasing cgroup controller lease had {} failure(s): ", failures.len())?;
                 for (index, failure) in failures.iter().enumerate() {
                     if index > 0 { formatter.write_str("; ")?; }
                     write!(formatter, "{failure}")?;
