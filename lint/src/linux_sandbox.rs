@@ -4401,10 +4401,10 @@ mod tests {
     #[test]
     fn controller_lease_tracks_only_controllers_enabled_by_this_call() {
         let readiness = parse_cgroup_controller_readiness(
-            "domain\\n",
+            "domain\n",
             "",
-            "memory pids\\n",
-            "memory\\n",
+            "memory pids\n",
+            "memory\n",
         )
         .unwrap();
 
