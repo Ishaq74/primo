@@ -1616,15 +1616,21 @@ fn disarm_cgroup_watchdog(
 pub(crate) fn supervise_blocked_bubblewrap(
     mut blocked: BlockedBubblewrap,
     cgroup_directory: &File,
-    timeout: Duration,
-    max_output_bytes: usize,
+    limits: ResourceLimits,
     cancellation: &crate::execution::CancellationToken,
 ) -> Result<crate::execution::ExecutionOutput, crate::execution::ExecutionError> {
     use crate::execution::{ExecutionError, ExecutionOutput, ProcessStatus};
 
     let child = &mut blocked.child;
+    let timeout = Duration::from_secs(limits.wall_time_seconds);
+    let max_output_bytes = limits.max_output_bytes;
 
-    if timeout.is_zero() || max_output_bytes == 0 {
+    if limits.wall_time_seconds == 0
+        || limits.max_output_bytes == 0
+        || limits.max_processes == 0
+        || limits.max_memory_bytes == 0
+        || limits.max_disk_bytes == 0
+    {
         // No reader will be started for invalid parameters; close the read
         // ends so a still-running child cannot fill pipes while termination
         // is being attempted.
@@ -4373,11 +4379,14 @@ mod tests {
             },
         };
 
+        let invalid_limits = ResourceLimits {
+            wall_time_seconds: 0,
+            ..ResourceLimits::default()
+        };
         assert!(supervise_blocked_bubblewrap(
             blocked,
             &File::open(cgroup.path()).unwrap(),
-            Duration::ZERO,
-            1024,
+            invalid_limits,
             &cancellation,
         )
         .is_err());
