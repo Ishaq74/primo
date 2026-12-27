@@ -281,3 +281,12 @@ Ce helper ne déplace pas le superviseur hors du parent et ne rend donc pas acti
 
 
 Le test unitaire associé confirme qu'un répertoire ordinaire est refusé avant toute écriture et que le fichier témoin cgroup.subtree_control reste inchangé. Il ne simule pas le comportement du noyau cgroup v2 : un test positif d'activation et de read-back nécessite toujours un véritable sous-arbre cgroup v2 délégué.
+
+
+### Placement vérifié du lanceur avant exec
+
+Le helper place_blocked_process_in_cgroup écrit le PID du lanceur dans cgroup.procs avec une commande unique, puis relit la liste des membres et exige que le PID y figure. Le PID zéro, un système de fichiers autre que cgroup v2, une écriture partielle ou une absence au read-back provoquent un refus. Le helper ne démarre pas le processus et ne libère aucune barrière.
+
+Le protocole prévu avec Bubblewrap utilise --block-fd 0 et un stdin relié à un pipe conservé ouvert par le parent. Dans le code Bubblewrap consulté, la lecture de ce descripteur intervient après la configuration des namespaces et l'abandon des privilèges, mais avant le fork du PID 1 et l'exec de la commande. Le parent peut donc lancer Bubblewrap, conserver la barrière fermée, placer le PID retourné par spawn dans le cgroup, vérifier cgroup.procs, puis seulement écrire l'octet qui libère Bubblewrap. --sync-fd n'offre pas cette propriété : il conserve un descripteur ouvert pendant la durée du sandbox, sans bloquer le démarrage.
+
+Précondition impérative : l'appelant doit avoir effectivement lancé un Bubblewrap de confiance avec --block-fd 0, garder le pipe ouvert et ne jamais libérer la barrière avant la réussite du placement et du read-back. Le helper ne peut pas prouver que le processus fourni est réellement bloqué ; son contrat reste donc explicite et doit être encapsulé par le futur lanceur. Si le placement réussit mais que le read-back ou la suite échoue, le processus ne doit pas être libéré et doit être terminé. La validation réelle du protocole nécessite un test d'intégration Linux avec Bubblewrap et un cgroup v2 délégué.
