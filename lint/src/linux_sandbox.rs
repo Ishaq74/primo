@@ -196,7 +196,7 @@ impl std::fmt::Display for CgroupProbeError {
             Self::InvalidCgroupPath => {
                 formatter.write_str("the process cgroup path is not a normalized absolute path")
             }
-            Self::InvalidMountInfo => formatter.write_str("invalid cgroup2 mountinfo entry"),
+            Self::InvalidMountInfo => formatter.write_str("invalid /proc mountinfo entry"),
         }
     }
 }
