@@ -26,6 +26,85 @@ const REQUIRED_CONTROLLERS: [&str; 2] = ["memory", "pids"];
 const MAX_CGROUP_CONTROL_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PROC_METADATA_BYTES: u64 = 4 * 1024 * 1024;
 
+/// Bubblewrap release version parsed from its bounded --version output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct BubblewrapVersion {
+    major: u32,
+    minor: u32,
+    patch: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BubblewrapVersionError {
+    MissingVersion,
+    InvalidVersion,
+    UnsupportedVersion {
+        found: BubblewrapVersion,
+        minimum: BubblewrapVersion,
+    },
+}
+
+impl BubblewrapVersion {
+    const MINIMUM_FD_MOUNT_VERSION: Self = Self {
+        major: 0,
+        minor: 12,
+        patch: 0,
+    };
+
+    pub(crate) fn parse(output: &str) -> Result<Self, BubblewrapVersionError> {
+        let token = output
+            .split_whitespace()
+            .find(|token| {
+                token
+                    .strip_prefix('v')
+                    .unwrap_or(token)
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_digit)
+            })
+            .ok_or(BubblewrapVersionError::MissingVersion)?;
+        let token = token.strip_prefix('v').unwrap_or(token);
+        if token.contains('-') {
+            return Err(BubblewrapVersionError::InvalidVersion);
+        }
+        let version = token
+            .split_once('+')
+            .map_or(token, |(version, _build)| version);
+        let mut components = version.split('.');
+        let major = parse_version_component(components.next())?;
+        let minor = parse_version_component(components.next())?;
+        let patch = parse_version_component(components.next())?;
+        if components.next().is_some() {
+            return Err(BubblewrapVersionError::InvalidVersion);
+        }
+        Ok(Self {
+            major,
+            minor,
+            patch,
+        })
+    }
+
+    pub(crate) fn require_fd_mount_support(self) -> Result<(), BubblewrapVersionError> {
+        if self < Self::MINIMUM_FD_MOUNT_VERSION {
+            return Err(BubblewrapVersionError::UnsupportedVersion {
+                found: self,
+                minimum: Self::MINIMUM_FD_MOUNT_VERSION,
+            });
+        }
+        Ok(())
+    }
+}
+
+fn parse_version_component(component: Option<&str>) -> Result<u32, BubblewrapVersionError> {
+    let component = component.ok_or(BubblewrapVersionError::InvalidVersion)?;
+    if component.is_empty() || !component.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(BubblewrapVersionError::InvalidVersion);
+    }
+    component
+        .parse()
+        .map_err(|_| BubblewrapVersionError::InvalidVersion)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CgroupV2Probe {
     mount_point: PathBuf,
