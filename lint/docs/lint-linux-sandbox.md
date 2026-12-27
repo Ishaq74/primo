@@ -314,3 +314,6 @@ Cette stratégie ne fonctionne que si le parent est réellement délégué, si P
 
 
 Deux contraintes d'intégration restent explicites : le backend devra vérifier que la version de Bubblewrap installée accepte réellement --block-fd et refuser le lancement sinon ; aucun fallback vers --sync-fd n'est sûr. En outre, pids.max et memory.max comptent les processus et la mémoire de l'ensemble du cgroup, y compris le lanceur Bubblewrap et son PID 1/reaper. Les plafonds actuels s'appliquent donc à l'arbre complet et réduisent d'autant la marge disponible pour le processus Cargo lui-même ; ils ne doivent pas être augmentés silencieusement pour compenser cette surcharge.
+
+
+Attention au cycle de vie du pipe : une fermeture de l'extrémité parent produit EOF et libère également la lecture de Bubblewrap. Sur tout échec de placement/read-back, le parent doit donc terminer le processus Bubblewrap avant de fermer son handle d'écriture ; il ne suffit pas de retourner une erreur puis de laisser le handle se détruire. Avec --block-fd 0, Bubblewrap ferme stdin après avoir consommé l'octet : l'entrée standard du payload sera donc fermée. C'est acceptable pour les opérations Cargo non interactives ; si une entrée standard est un jour requise, il faudra un descripteur de barrière distinct et une transmission de FD explicitement maîtrisée.
