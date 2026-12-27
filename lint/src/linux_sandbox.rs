@@ -747,7 +747,11 @@ pub(crate) fn spawn_blocked_bubblewrap(
         .arg("--block-fd")
         .arg("0")
         .args(arguments)
-        .stdin(Stdio::piped());
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
     let mut child = command.spawn().map_err(CgroupBlockedLaunchError::Spawn)?;
     let placement = move_process_to_cgroup(cgroup_directory, child.id());
