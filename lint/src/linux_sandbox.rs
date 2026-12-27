@@ -526,7 +526,7 @@ impl std::error::Error for CgroupControllerActivationError {
 }
 
 /// Kill every process in a cgroup subtree and wait until the kernel reports it empty.
- ///
+///
  /// This requires the cgroup v2 cgroup.kill control (Linux kernels that expose
  /// it). If it is unavailable, this helper refuses to claim process-tree
  /// teardown; no weaker PID enumeration fallback is attempted here.
@@ -1647,18 +1647,18 @@ mod tests {
 
     #[test]
     fn cgroup_populated_parser_requires_one_valid_state() {
-        assert!(!parse_cgroup_populated("populated 0\\nfrozen 0\\n").unwrap());
-        assert!(parse_cgroup_populated("populated 1\\nfrozen 0\\n").unwrap());
+        assert!(!parse_cgroup_populated("populated 0\nfrozen 0\n").unwrap());
+        assert!(parse_cgroup_populated("populated 1\nfrozen 0\n").unwrap());
         assert!(matches!(
-            parse_cgroup_populated("frozen 0\\n"),
+            parse_cgroup_populated("frozen 0\n"),
             Err(CgroupKillError::InvalidEvents(_))
         ));
         assert!(matches!(
-            parse_cgroup_populated("populated 0\\npopulated 1\\n"),
+            parse_cgroup_populated("populated 0\npopulated 1\n"),
             Err(CgroupKillError::InvalidEvents(_))
         ));
         assert!(matches!(
-            parse_cgroup_populated("populated maybe\\n"),
+            parse_cgroup_populated("populated maybe\n"),
             Err(CgroupKillError::InvalidEvents(_))
         ));
     }
