@@ -1251,30 +1251,20 @@ pub(crate) fn spawn_blocked_bubblewrap(
         PathBuf::from(format!("/proc/self/fd/{}", executable_handle.as_raw_fd()));
     let _version = probe_bubblewrap_version(&executable_handle)?;
 
-    // Bubblewrap has two distinct barriers: the userns barrier holds its
-    // monitor before it releases the sandbox child to setup; block-fd holds
-    // that sandbox child after setup and before exec.
+    // The cgroup-procs pre-exec hook places the Bubblewrap monitor in the
+    // target cgroup before exec. The sandbox child inherits that membership.
+    // info-fd identifies the child; block-fd holds it after setup and before exec.
     let (mut info_reader, info_writer) =
         std::os::unix::net::UnixStream::pair().map_err(CgroupBlockedLaunchError::BootstrapPipe)?;
-    let (userns_block_reader, mut userns_block_writer) =
-        std::os::unix::net::UnixStream::pair().map_err(CgroupBlockedLaunchError::BootstrapPipe)?;
-    for descriptor in [
-        info_reader.as_raw_fd(),
-        info_writer.as_raw_fd(),
-        userns_block_reader.as_raw_fd(),
-        userns_block_writer.as_raw_fd(),
-    ] {
+    for descriptor in [info_reader.as_raw_fd(), info_writer.as_raw_fd()] {
         set_descriptor_close_on_exec(descriptor)?;
     }
 
     let (mut mount_arguments, inherited_directories) = mount_plan.bubblewrap_arguments();
     let info_fd = info_writer.as_raw_fd();
-    let userns_block_fd = userns_block_reader.as_raw_fd();
     let mut launch_arguments = vec![
         std::ffi::OsString::from("--info-fd"),
         info_fd.to_string().into(),
-        std::ffi::OsString::from("--userns-block-fd"),
-        userns_block_fd.to_string().into(),
         std::ffi::OsString::from("--block-fd"),
         std::ffi::OsString::from("0"),
         std::ffi::OsString::from("--proc"),
@@ -1298,61 +1288,37 @@ pub(crate) fn spawn_blocked_bubblewrap(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    configure_inherited_descriptors(
-        &mut command,
-        &inherited_directories,
-        &[info_fd, userns_block_fd],
-    )?;
+    configure_inherited_descriptors(&mut command, &inherited_directories, &[info_fd])?;
+    let cgroup_procs_writer = configure_child_cgroup_placement(&mut command, cgroup_directory)
+        .map_err(CgroupBlockedLaunchError::Placement)?;
 
     let mut child = command.spawn().map_err(CgroupBlockedLaunchError::Spawn)?;
+    drop(cgroup_procs_writer);
     drop(info_writer);
-    drop(userns_block_reader);
+
+    if let Err(error) = verify_process_in_cgroup(cgroup_directory, child.id()) {
+        let primary = CgroupBlockedLaunchError::Placement(error);
+        return Err(cleanup_bootstrap_failure(&mut child, cgroup_directory, primary));
+    }
 
     let sandbox_pid = match read_bubblewrap_child_pid(&mut info_reader, child.id()) {
         Ok(process_id) => process_id,
         Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error);
+            return Err(cleanup_bootstrap_failure(
+                &mut child,
+                cgroup_directory,
+                error,
+            ));
         }
     };
-
-    // The sandbox child is still held by Bubblewrap's userns handshake. Move
-    // it and the monitor into the same cgroup before allowing setup to proceed.
-    if let Err(error) = move_process_to_cgroup(cgroup_directory, sandbox_pid) {
+    if let Err(error) = verify_process_in_cgroup(cgroup_directory, sandbox_pid) {
         let primary = CgroupBlockedLaunchError::SandboxProcessPlacement(error);
-        return Err(cleanup_bootstrap_failure(
-            &mut child,
-            Some(sandbox_pid),
-            cgroup_directory,
-            primary,
-        ));
+        return Err(cleanup_bootstrap_failure(&mut child, cgroup_directory, primary));
     }
-    if let Err(error) = move_process_to_cgroup(cgroup_directory, child.id()) {
-        let primary = CgroupBlockedLaunchError::Placement(error);
-        return Err(cleanup_bootstrap_failure(
-            &mut child,
-            Some(sandbox_pid),
-            cgroup_directory,
-            primary,
-        ));
-    }
-
-    if let Err(source) = userns_block_writer.write_all(&[0]) {
-        let primary = CgroupBlockedLaunchError::UserNamespaceRelease(source);
-        return Err(cleanup_bootstrap_failure(
-            &mut child,
-            Some(sandbox_pid),
-            cgroup_directory,
-            primary,
-        ));
-    }
-    drop(userns_block_writer);
 
     if let Err(error) = wait_for_bubblewrap_barrier(sandbox_pid) {
         return Err(cleanup_bootstrap_failure(
             &mut child,
-            Some(sandbox_pid),
             cgroup_directory,
             error,
         ));
@@ -1361,7 +1327,6 @@ pub(crate) fn spawn_blocked_bubblewrap(
     if let Err(error) = verify_child_mount_plan(sandbox_pid, mount_plan) {
         return Err(cleanup_bootstrap_failure(
             &mut child,
-            Some(sandbox_pid),
             cgroup_directory,
             error,
         ));
@@ -1376,12 +1341,7 @@ pub(crate) fn spawn_blocked_bubblewrap(
     };
     if let Err(source) = release {
         let primary = CgroupBlockedLaunchError::Release(source);
-        return Err(cleanup_bootstrap_failure(
-            &mut child,
-            Some(sandbox_pid),
-            cgroup_directory,
-            primary,
-        ));
+        return Err(cleanup_bootstrap_failure(&mut child, cgroup_directory, primary));
     }
     drop(child.stdin.take());
     Ok(child)
