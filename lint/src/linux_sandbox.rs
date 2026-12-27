@@ -1960,6 +1960,16 @@ pub(crate) fn move_process_to_cgroup(
         break;
     }
 
+    verify_process_in_cgroup(cgroup_directory, process_id)
+}
+
+fn verify_process_in_cgroup(
+    cgroup_directory: &File,
+    process_id: u32,
+) -> Result<(), CgroupProcessPlacementError> {
+    if process_id == 0 {
+        return Err(CgroupProcessPlacementError::InvalidProcessId);
+    }
     let members = read_control_text(cgroup_directory, "cgroup.procs")
         .map_err(CgroupProcessPlacementError::Readback)?;
     let process_ids = parse_cgroup_process_ids(&members)
@@ -1988,7 +1998,7 @@ impl std::fmt::Display for CgroupProcessPlacementError {
                 write!(formatter, "placing process via {}: {source}", path.display())
             }
             Self::Readback(source) => write!(formatter, "verifying cgroup process placement: {source}"),
-            Self::NotPresent(pid) => write!(formatter, "process {pid} is absent from cgroup.procs after placement"),
+            Self::NotPresent(pid) => write!(formatter, "process {pid} is absent from the target cgroup.procs"),
         }
     }
 }
