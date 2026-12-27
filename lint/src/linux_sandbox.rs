@@ -7,6 +7,7 @@
 
 use crate::{
     linux_sandbox_plan::{MountAccess, MountPlan},
+    security::NetworkPolicy,
     workspace::Workspace,
 };
 use std::{
@@ -1336,7 +1337,9 @@ pub(crate) fn spawn_blocked_bubblewrap(
     executable: &Path,
     mount_plan: &MountPlan,
     arguments: &[std::ffi::OsString],
+    network_policy: NetworkPolicy,
     cgroup_directory: &File,
+    NetworkPolicy::Deny,
 ) -> Result<BlockedBubblewrap, CgroupBlockedLaunchError> {
     if !executable.is_absolute() {
         return Err(CgroupBlockedLaunchError::ExecutableMustBeAbsolute);
@@ -1367,6 +1370,14 @@ pub(crate) fn spawn_blocked_bubblewrap(
             || argument.to_string_lossy().starts_with("--proc=")
     }) {
         return Err(CgroupBlockedLaunchError::CallerOwnsProcMount);
+    }
+    if bubblewrap_options.iter().any(|argument| {
+        matches!(
+            argument.to_string_lossy().as_ref(),
+            "--unshare-net" | "--share-net" | "--unshare-all"
+        )
+    }) {
+        return Err(CgroupBlockedLaunchError::CallerOwnsNetworkNamespace);
     }
     if bubblewrap_options.iter().any(|argument| {
         argument == std::ffi::OsStr::new("--info-fd")
@@ -1463,6 +1474,10 @@ pub(crate) fn spawn_blocked_bubblewrap(
         std::ffi::OsString::from("--proc"),
         std::ffi::OsString::from("/proc"),
     ];
+    if network_policy == NetworkPolicy::Deny {
+        launch_arguments.push(std::ffi::OsString::from("--unshare-net"));
+    }
+
     if !bubblewrap_options
         .iter()
         .any(|argument| argument == std::ffi::OsStr::new("--die-with-parent"))
@@ -1934,6 +1949,7 @@ pub(crate) enum CgroupBlockedLaunchError {
     MissingUserNamespace,
     MissingPidNamespace,
     CallerOwnsProcMount,
+    CallerOwnsNetworkNamespace,
     CallerOwnsInfoFd,
     CallerOwnsUsernsBlockFd,
     CallerOwnsBlockFd,
@@ -2005,6 +2021,7 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
             Self::MissingUserNamespace => formatter.write_str("Bubblewrap sandbox launch requires --unshare-user"),
             Self::MissingPidNamespace => formatter.write_str("Bubblewrap sandbox launch requires --unshare-pid"),
             Self::CallerOwnsProcMount => formatter.write_str("caller must not supply --proc; the launcher owns the isolated procfs mount"),
+            Self::CallerOwnsNetworkNamespace => formatter.write_str("caller must not supply network namespace options; the launcher applies the network policy"),
             Self::CallerOwnsInfoFd => formatter.write_str("caller must not supply --info-fd; the launcher owns it"),
             Self::CallerOwnsUsernsBlockFd => formatter.write_str("caller-supplied --userns-block-fd is unsupported by this launcher"),
             Self::CallerOwnsBlockFd => formatter.write_str("caller must not supply --block-fd; the launcher owns it"),
@@ -4009,7 +4026,8 @@ mod tests {
                 &MountPlan::default(),
                 &missing_userns,
                 &cgroup,
-            ),
+                            NetworkPolicy::Deny,
+),
             Err(CgroupBlockedLaunchError::MissingUserNamespace)
         ));
 
@@ -4024,7 +4042,8 @@ mod tests {
                 &MountPlan::default(),
                 &missing_pidns,
                 &cgroup,
-            ),
+                            NetworkPolicy::Deny,
+),
             Err(CgroupBlockedLaunchError::MissingPidNamespace)
         ));
 
@@ -4042,7 +4061,8 @@ mod tests {
                 &MountPlan::default(),
                 &caller_proc,
                 &cgroup,
-            ),
+                            NetworkPolicy::Deny,
+),
             Err(CgroupBlockedLaunchError::CallerOwnsProcMount)
         ));
 
@@ -4059,7 +4079,8 @@ mod tests {
                 &MountPlan::default(),
                 &caller_info_fd,
                 &cgroup,
-            ),
+                            NetworkPolicy::Deny,
+),
             Err(CgroupBlockedLaunchError::CallerOwnsInfoFd)
         ));
 
@@ -4077,7 +4098,8 @@ mod tests {
                 &MountPlan::default(),
                 &caller_userns_fd,
                 &cgroup,
-            ),
+                            NetworkPolicy::Deny,
+),
             Err(CgroupBlockedLaunchError::CallerOwnsUsernsBlockFd)
         ));
     }
@@ -4101,7 +4123,8 @@ mod tests {
                 &MountPlan::default(),
                 &arguments,
                 &cgroup,
-            ),
+                            NetworkPolicy::Deny,
+),
             Err(CgroupBlockedLaunchError::CallerOwnsBlockFd)
         ));
     }
@@ -4136,7 +4159,8 @@ mod tests {
                     &MountPlan::default(),
                     &arguments,
                     &cgroup,
-                ),
+                                    NetworkPolicy::Deny,
+),
                 Err(CgroupBlockedLaunchError::CallerOwnsBindFd)
             ));
         }
@@ -4162,7 +4186,8 @@ mod tests {
                     &MountPlan::default(),
                     &arguments,
                     &cgroup,
-                ),
+                                    NetworkPolicy::Deny,
+),
                 Err(CgroupBlockedLaunchError::CallerOwnsMounts)
             ));
         }
@@ -4188,7 +4213,8 @@ mod tests {
                 &MountPlan::default(),
                 &arguments,
                 &cgroup,
-            ),
+                            NetworkPolicy::Deny,
+),
             Err(CgroupBlockedLaunchError::TeardownUnavailable(_))
         ));
     }
@@ -4220,7 +4246,8 @@ mod tests {
                 std::ffi::OsString::from("true"),
             ],
             &File::open(directory.path()).unwrap(),
-        );
+                    NetworkPolicy::Deny,
+);
         assert!(matches!(
             result,
             Err(CgroupBlockedLaunchError::TeardownUnavailable(
