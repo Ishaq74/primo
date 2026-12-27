@@ -1314,7 +1314,10 @@ fn cleanup_bootstrap_failure(
         source,
     });
     match (cleanup, wait) {
-        (Ok(()), Ok(_)) => watchdog.disarm().err().unwrap_or(primary),
+        (Ok(()), Ok(_)) => match watchdog.disarm() {
+            Ok(()) => primary,
+            Err(error) => error,
+        },
         (Err(error), _) | (Ok(()), Err(error)) => {
             CgroupBlockedLaunchError::TeardownUnavailable(error)
         }
