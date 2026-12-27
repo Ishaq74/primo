@@ -795,7 +795,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn absolute_directory_open_rejects_symlinked_ancestors_and_parent_components() {
-        use std::os::unix::fs::symlink;
+        use std::{os::fd::AsRawFd, os::unix::fs::symlink};
 
         let parent = tempfile::tempdir().unwrap();
         let target = tempfile::tempdir().unwrap();
@@ -803,6 +803,12 @@ mod tests {
         symlink(target.path(), &link).unwrap();
 
         assert!(Workspace::open_unix_directory_absolute(&link).is_err());
+
+        let handle = Workspace::open_unix_directory_absolute(target.path()).unwrap();
+        // SAFETY: handle owns a live descriptor for this check.
+        let flags = unsafe { libc::fcntl(handle.as_raw_fd(), libc::F_GETFD) };
+        assert!(flags >= 0);
+        assert_ne!(flags & libc::FD_CLOEXEC, 0);
         assert_eq!(
             Workspace::open_unix_directory_absolute(&parent.path().join("../outside"))
                 .unwrap_err()
