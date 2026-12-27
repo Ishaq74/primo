@@ -869,7 +869,8 @@ impl std::error::Error for CgroupKillError {
     }
 }
 
-/// Confirm that cgroup.kill is available and writable before starting a payload.
+/// Require a dedicated, empty cgroup-v2 domain leaf and a usable cgroup.kill
+/// control before placing the Bubblewrap monitor and sandbox child inside it.
 fn validate_sandbox_cgroup(
     cgroup_directory: &File,
 ) -> Result<(), CgroupKillError> {
