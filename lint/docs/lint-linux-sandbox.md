@@ -242,3 +242,12 @@ contrôleur, ni la réussite de l'écriture d'un quota. Aucun octet n'est écrit
 et aucun processus n'est déplacé. La création d'un cgroup dédié et la
 vérification effective des limites restent à implémenter derrière une
 barrière de lancement sûre.
+
+
+### Création contrôlée d'un sous-cgroup
+
+Le helper `CgroupChildName` accepte uniquement un composant ASCII unique (alphanumérique, point, tiret ou underscore), limité à 255 octets ; les séparateurs, chemins absolus, composants `.`/`..` et noms vides sont refusés avant tout appel système.
+
+`create_cgroup_child` crée le répertoire relatif au descripteur parent conservé avec `mkdirat`, puis l'ouvre avec `openat`, `O_DIRECTORY` et `O_NOFOLLOW`. Le descripteur ouvert est vérifié avec `fstatfs` : un répertoire qui n'est pas sur cgroup v2 est refusé. Un nom déjà présent n'est jamais réutilisé ni écrasé. Les erreurs d'ouverture après création peuvent laisser un répertoire vide à nettoyer par l'opérateur ; aucune suppression par nom n'est tentée après une ouverture échouée, afin de ne pas risquer de supprimer un objet substitué concurremment.
+
+Cette primitive est le premier pas mutateur du cycle de vie cgroup, mais elle ne constitue pas encore un gestionnaire. L'appelant doit avoir établi la délégation du parent et gérer explicitement la contrainte no-internal-process avant toute activation de contrôleur. Aucun contrôleur n'est activé, aucun quota n'est écrit, aucun PID n'est déplacé et aucun processus n'est lancé. Le descripteur du sous-cgroup retourné doit être conservé jusqu'à la vérification et au nettoyage. Les tests unitaires vérifient le nommage, le refus d'un système de fichiers ordinaire avec rollback, et le refus d'un nom déjà existant ; ils ne remplacent pas un test sur un vrai cgroup v2 délégué.
