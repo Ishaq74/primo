@@ -2144,6 +2144,28 @@ mod tests {
     }
 
     #[test]
+    fn invalid_supervisor_limits_still_terminate_the_launched_child() {
+        let mut child = Command::new("/bin/sleep")
+            .arg("30")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let cgroup = tempfile::tempdir().unwrap();
+        let cancellation = crate::execution::CancellationToken::new();
+
+        assert!(supervise_blocked_bubblewrap(
+            &mut child,
+            &File::open(cgroup.path()).unwrap(),
+            Duration::ZERO,
+            1024,
+            &cancellation,
+        )
+        .is_err());
+        assert!(child.try_wait().unwrap().is_some());
+    }
+
+    #[test]
     fn interruptible_output_reader_retains_only_the_limit() {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (captured, truncated) =
