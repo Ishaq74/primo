@@ -6,10 +6,16 @@
 //! before it may advertise any sandbox capability.
 
 use std::{
-    fs,
-    os::unix::ffi::OsStrExt,
+    ffi::OsString,
+    fs::{self, File},
+    os::{
+        fd::AsRawFd,
+        unix::{ffi::OsStrExt, fs::MetadataExt},
+    },
     path::{Component, Path, PathBuf},
 };
+
+use crate::workspace::Workspace;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MountAccess {
@@ -17,11 +23,12 @@ pub(crate) enum MountAccess {
     ReadWrite,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct BindMount {
     source: PathBuf,
     destination: PathBuf,
     access: MountAccess,
+    source_handle: File,
 }
 
 impl BindMount {
@@ -35,6 +42,10 @@ impl BindMount {
 
     pub(crate) fn access(&self) -> MountAccess {
         self.access
+    }
+
+    pub(crate) fn source_handle(&self) -> &File {
+        &self.source_handle
     }
 }
 
@@ -52,7 +63,7 @@ pub(crate) enum MountPlanError {
     PathOutsideMount(PathBuf),
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub(crate) struct MountPlan {
     mounts: Vec<BindMount>,
 }
@@ -80,8 +91,45 @@ impl MountPlan {
             return Err(MountPlanError::InvalidDestination);
         }
 
-        let source = validate_source_directory(source)?;
+        let (source, expected_metadata) = validate_source_directory(source)?;
+        let source_handle = Workspace::open_unix_directory_absolute(&source)
+            .map_err(|error| MountPlanError::SourceUnavailable(error.to_string()))?;
+        ensure_handle_matches_path(&source_handle, &expected_metadata)?;
 
+        self.add_validated(source, source_handle, destination, access)
+    }
+
+    /// Add a source already pinned by Workspace. The path is checked against
+    /// the opened object before the handle is retained by the plan.
+    pub(crate) fn add_pinned(
+        &mut self,
+        source: &Path,
+        source_handle: File,
+        destination: &Path,
+        access: MountAccess,
+    ) -> Result<(), MountPlanError> {
+        if !source.is_absolute() {
+            return Err(MountPlanError::RelativeSource);
+        }
+        if !destination.is_absolute() {
+            return Err(MountPlanError::RelativeDestination);
+        }
+        if !is_clean_destination(destination) {
+            return Err(MountPlanError::InvalidDestination);
+        }
+
+        let (source, expected_metadata) = validate_source_directory(source)?;
+        ensure_handle_matches_path(&source_handle, &expected_metadata)?;
+        self.add_validated(source, source_handle, destination, access)
+    }
+
+    fn add_validated(
+        &mut self,
+        source: PathBuf,
+        source_handle: File,
+        destination: &Path,
+        access: MountAccess,
+    ) -> Result<(), MountPlanError> {
         for existing in &self.mounts {
             if source == existing.source
                 || source.starts_with(&existing.source)
@@ -104,10 +152,30 @@ impl MountPlan {
             source,
             destination: destination.to_path_buf(),
             access,
+            source_handle,
         });
         self.mounts
             .sort_by(|left, right| left.destination.cmp(&right.destination));
         Ok(())
+    }
+
+    /// Build deterministic Bubblewrap bind-fd arguments and the matching
+    /// descriptor allowlist. Both vectors follow the same destination order.
+    pub(crate) fn bubblewrap_arguments(&self) -> (Vec<OsString>, Vec<&File>) {
+        let mut arguments = Vec::with_capacity(self.mounts.len() * 3);
+        let mut handles = Vec::with_capacity(self.mounts.len());
+
+        for mount in &self.mounts {
+            arguments.push(OsString::from(match mount.access {
+                MountAccess::ReadOnly => "--ro-bind-fd",
+                MountAccess::ReadWrite => "--bind-fd",
+            }));
+            arguments.push(OsString::from(mount.source_handle.as_raw_fd().to_string()));
+            arguments.push(mount.destination.as_os_str().to_os_string());
+            handles.push(&mount.source_handle);
+        }
+
+        (arguments, handles)
     }
 
     pub(crate) fn mounts(&self) -> &[BindMount] {
@@ -136,8 +204,11 @@ impl MountPlan {
     }
 }
 
-fn validate_source_directory(source: &Path) -> Result<PathBuf, MountPlanError> {
+fn validate_source_directory(
+    source: &Path,
+) -> Result<(PathBuf, fs::Metadata), MountPlanError> {
     let mut current = PathBuf::new();
+    let mut final_metadata = None;
     let mut has_name = false;
 
     for component in source.components() {
@@ -160,13 +231,42 @@ fn validate_source_directory(source: &Path) -> Result<PathBuf, MountPlanError> {
         if !metadata.is_dir() {
             return Err(MountPlanError::SourceIsNotDirectory);
         }
+        final_metadata = Some(metadata);
     }
 
     if !has_name {
         return Err(MountPlanError::InvalidSourcePath);
     }
 
-    fs::canonicalize(source).map_err(|error| MountPlanError::SourceUnavailable(error.to_string()))
+    let metadata = final_metadata.ok_or(MountPlanError::InvalidSourcePath)?;
+    let canonical = fs::canonicalize(source)
+        .map_err(|error| MountPlanError::SourceUnavailable(error.to_string()))?;
+    let canonical_metadata = fs::metadata(&canonical)
+        .map_err(|error| MountPlanError::SourceUnavailable(error.to_string()))?;
+    ensure_handle_matches_path_metadata(&canonical_metadata, &metadata)?;
+    Ok((canonical, metadata))
+}
+
+fn ensure_handle_matches_path(
+    handle: &File,
+    expected: &fs::Metadata,
+) -> Result<(), MountPlanError> {
+    let actual = handle
+        .metadata()
+        .map_err(|error| MountPlanError::SourceUnavailable(error.to_string()))?;
+    ensure_handle_matches_path_metadata(&actual, expected)
+}
+
+fn ensure_handle_matches_path_metadata(
+    actual: &fs::Metadata,
+    expected: &fs::Metadata,
+) -> Result<(), MountPlanError> {
+    if actual.dev() != expected.dev() || actual.ino() != expected.ino() {
+        return Err(MountPlanError::SourceUnavailable(
+            "source directory changed while it was being pinned".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn is_clean_destination(path: &Path) -> bool {
