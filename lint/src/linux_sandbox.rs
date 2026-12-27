@@ -388,7 +388,8 @@ impl std::error::Error for CgroupChildCreateError {
 
 /// Read-only state needed before domain controllers may be enabled for children.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CgroupControllerReadiness {    cgroup_type: String,
+pub(crate) struct CgroupControllerReadiness {
+    cgroup_type: String,
     process_count: usize,
     available_controllers: BTreeSet<String>,
     enabled_for_children: BTreeSet<String>,
@@ -397,7 +398,8 @@ pub(crate) struct CgroupControllerReadiness {    cgroup_type: String,
 impl CgroupControllerReadiness {
     pub(crate) fn process_count(&self) -> usize { self.process_count }
 
-    /// Point-in-time preflight only; the kernel rechecks this when controls are written.    pub(crate) fn may_enable_required_controllers(&self) -> bool {
+    /// Point-in-time preflight only; the kernel rechecks this when controls are written.
+    pub(crate) fn may_enable_required_controllers(&self) -> bool {
         self.cgroup_type == "domain"
             && self.process_count == 0
             && REQUIRED_CONTROLLERS.iter().all(|name| self.available_controllers.contains(*name))
@@ -425,7 +427,8 @@ pub(crate) fn probe_cgroup_controller_readiness(
             source: io::Error::last_os_error(),
         });
     }
-    // SAFETY: fstatfs succeeded and initialized the structure.    let filesystem = unsafe { filesystem.assume_init() };
+    // SAFETY: fstatfs succeeded and initialized the structure.
+    let filesystem = unsafe { filesystem.assume_init() };
     const CGROUP2_SUPER_MAGIC: libc::c_long = 0x6367_7270;
     if filesystem.f_type as libc::c_long != CGROUP2_SUPER_MAGIC {
         return Err(CgroupControllerReadinessError::NotCgroup2);
@@ -786,7 +789,8 @@ pub(crate) fn spawn_blocked_bubblewrap(
         .stderr(Stdio::piped());
 
     let mut child = command.spawn().map_err(CgroupBlockedLaunchError::Spawn)?;
-    let placement = move_process_to_cgroup(cgroup_directory, child.id());    if let Err(error) = placement {
+    let placement = move_process_to_cgroup(cgroup_directory, child.id());
+    if let Err(error) = placement {
         let _ = child.kill();
         let _ = child.wait();
         return Err(CgroupBlockedLaunchError::Placement(error));
@@ -796,7 +800,8 @@ pub(crate) fn spawn_blocked_bubblewrap(
         Some(stdin) => stdin.write_all(&[0]),
         None => Err(io::Error::new(
             io::ErrorKind::BrokenPipe,
-            "Bubblewrap barrier stdin was not created",        )),
+            "Bubblewrap barrier stdin was not created",
+        )),
     };
     if let Err(source) = release {
         let _ = child.kill();
@@ -822,7 +827,8 @@ pub(crate) fn supervise_blocked_bubblewrap(
     timeout: Duration,
     max_output_bytes: usize,
     cancellation: &crate::execution::CancellationToken,
-) -> Result<crate::execution::ExecutionOutput, crate::execution::ExecutionError> {    use crate::execution::{ExecutionError, ExecutionOutput, ProcessStatus};
+) -> Result<crate::execution::ExecutionOutput, crate::execution::ExecutionError> {
+    use crate::execution::{ExecutionError, ExecutionOutput, ProcessStatus};
 
     if timeout.is_zero() || max_output_bytes == 0 {
         // No reader will be started for invalid parameters; close the read
@@ -1184,7 +1190,8 @@ pub(crate) fn move_process_to_cgroup(
     let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: fstatfs initializes the structure on success.
     if unsafe { libc::fstatfs(cgroup_directory.as_raw_fd(), filesystem.as_mut_ptr()) } != 0 {
-        return Err(CgroupProcessPlacementError::Io {            path: PathBuf::from("."),
+        return Err(CgroupProcessPlacementError::Io {
+            path: PathBuf::from("."),
             source: io::Error::last_os_error(),
         });
     }
@@ -1195,7 +1202,8 @@ pub(crate) fn move_process_to_cgroup(
         return Err(CgroupProcessPlacementError::NotCgroup2);
     }
 
-    let path = PathBuf::from("cgroup.procs");    let control = std::ffi::CString::new("cgroup.procs")
+    let path = PathBuf::from("cgroup.procs");
+    let control = std::ffi::CString::new("cgroup.procs")
         .expect("static control name contains no NUL");
     let command = format!("{process_id}\n");
     // SAFETY: directory is borrowed and the fixed control name is NUL-terminated.
@@ -1219,7 +1227,8 @@ pub(crate) fn move_process_to_cgroup(
         // cgroup.procs accepts one PID command per write.
         // SAFETY: command remains alive and readable for the duration of write.
         let written = unsafe {
-            libc::write(file.as_raw_fd(), command.as_ptr().cast(), command.len())        };
+            libc::write(file.as_raw_fd(), command.as_ptr().cast(), command.len())
+        };
         if written < 0 {
             let source = io::Error::last_os_error();
             if source.kind() == io::ErrorKind::Interrupted {
@@ -1582,7 +1591,8 @@ fn write_cgroup_control(
                 source: io::Error::new(
                     io::ErrorKind::WriteZero,
                     "cgroup control accepted only a partial command",
-                ),            });
+                ),
+            });
         }
         return Ok(());
     }
@@ -1594,7 +1604,8 @@ fn read_cgroup_control(
     name: &'static str,
 ) -> Result<String, CgroupLimitVerificationError> {
     let path = PathBuf::from(name);
-    let name = std::ffi::CString::new(name).expect("static control names contain no NUL");    // SAFETY: the directory descriptor is borrowed for this call and the C string
+    let name = std::ffi::CString::new(name).expect("static control names contain no NUL");
+    // SAFETY: the directory descriptor is borrowed for this call and the C string
     // is NUL-terminated. A successful descriptor is immediately owned by File.
     let descriptor = unsafe {
         libc::openat(
@@ -1617,6 +1628,7 @@ fn read_cgroup_control(
         .map_err(|source| CgroupLimitVerificationError::Io { path, source })?;
     Ok(contents)
 }
+
 #[derive(Debug)]
 pub(crate) enum CgroupLimitApplyError {
     NotCgroup2,
@@ -1980,7 +1992,8 @@ mod tests {
             plan.apply_and_verify(&File::open(directory.path()).unwrap()),
             Err(CgroupLimitApplyError::NotCgroup2)
         ));
-        assert_eq!(fs::read(directory.path().join("memory.max")).unwrap(), b"keep");        assert_eq!(fs::read(directory.path().join("pids.max")).unwrap(), b"safe");
+        assert_eq!(fs::read(directory.path().join("memory.max")).unwrap(), b"keep");
+        assert_eq!(fs::read(directory.path().join("pids.max")).unwrap(), b"safe");
     }
 
     #[test]
@@ -1993,10 +2006,12 @@ mod tests {
             max_disk_bytes: 987_654,
         };
         let plan = CgroupLimitPlan::from_resource_limits(limits);
-        let directory = tempdir().unwrap();        fs::write(directory.path().join("memory.max"), "123456\n").unwrap();
+        let directory = tempdir().unwrap();
+        fs::write(directory.path().join("memory.max"), "123456\n").unwrap();
         fs::write(directory.path().join("pids.max"), "7\n").unwrap();
         plan.verify_readback(&File::open(directory.path()).unwrap()).unwrap();
     }
+
     #[test]
     fn cgroup_limit_plan_rejects_a_kernel_readback_mismatch() {
         let limits = crate::security::ResourceLimits {
@@ -2012,7 +2027,8 @@ mod tests {
             plan.verify_readback(&File::open(directory.path()).unwrap()),
             Err(CgroupLimitVerificationError::Mismatch {
                 expected: 1024, actual: 2048, ..
-            })        ));
+            })
+        ));
     }
 
     #[test]
