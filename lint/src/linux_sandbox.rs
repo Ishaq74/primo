@@ -480,6 +480,156 @@ pub(crate) fn create_cgroup_child(
 }
 
 
+/// Remove one previously created child cgroup, but only after proving it
+/// contains no processes, child cgroups, or enabled child controllers.
+///
+/// The final rmdir is still the kernel's race-safe authority: if a process or
+/// child appears after the read-only checks, unlinkat fails and nothing is
+/// removed.
+pub(crate) fn remove_empty_cgroup_child(
+    parent: &File,
+    name: &CgroupChildName,
+) -> Result<(), CgroupChildRemoveError> {
+    let mut parent_filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: fstatfs initializes the structure on success.
+    if unsafe { libc::fstatfs(parent.as_raw_fd(), parent_filesystem.as_mut_ptr()) } != 0 {
+        return Err(CgroupChildRemoveError::Io {
+            path: PathBuf::from("."),
+            source: io::Error::last_os_error(),
+        });
+    }
+    // SAFETY: fstatfs succeeded and initialized the structure.
+    let parent_filesystem = unsafe { parent_filesystem.assume_init() };
+    const CGROUP2_SUPER_MAGIC: libc::c_long = 0x6367_7270;
+    if parent_filesystem.f_type as libc::c_long != CGROUP2_SUPER_MAGIC {
+        return Err(CgroupChildRemoveError::NotCgroup2);
+    }
+
+    // SAFETY: parent is borrowed and name is a validated single component.
+    // O_NOFOLLOW prevents a substituted symlink from being traversed.
+    let descriptor = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            name.0.as_ptr(),
+            libc::O_RDONLY
+                | libc::O_DIRECTORY
+                | libc::O_CLOEXEC
+                | libc::O_NOFOLLOW
+                | libc::O_NONBLOCK,
+        )
+    };
+    if descriptor < 0 {
+        return Err(CgroupChildRemoveError::Io {
+            path: PathBuf::from(name.0.to_string_lossy().as_ref()),
+            source: io::Error::last_os_error(),
+        });
+    }
+    // SAFETY: openat returned a new descriptor, transferred exactly once.
+    let child = unsafe { File::from_raw_fd(descriptor) };
+    let mut child_filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: fstatfs initializes the structure on success.
+    if unsafe { libc::fstatfs(child.as_raw_fd(), child_filesystem.as_mut_ptr()) } != 0 {
+        return Err(CgroupChildRemoveError::Io {
+            path: PathBuf::from(name.0.to_string_lossy().as_ref()),
+            source: io::Error::last_os_error(),
+        });
+    }
+    // SAFETY: fstatfs succeeded and initialized the structure.
+    let child_filesystem = unsafe { child_filesystem.assume_init() };
+    if child_filesystem.f_type as libc::c_long != CGROUP2_SUPER_MAGIC {
+        return Err(CgroupChildRemoveError::NotCgroup2);
+    }
+
+    let cgroup_type = read_cgroup_control(&child, "cgroup.type")
+        .map_err(CgroupChildRemoveError::Readback)?;
+    if cgroup_type.trim() != "domain" {
+        return Err(CgroupChildRemoveError::NotDomain);
+    }
+    let subtree_control = read_cgroup_control(&child, "cgroup.subtree_control")
+        .map_err(CgroupChildRemoveError::Readback)?;
+    if !subtree_control.trim().is_empty() {
+        return Err(CgroupChildRemoveError::ControllersStillEnabled);
+    }
+    let processes = read_cgroup_control(&child, "cgroup.procs")
+        .map_err(CgroupChildRemoveError::Readback)?;
+    if !processes.trim().is_empty() {
+        return Err(CgroupChildRemoveError::NotEmpty);
+    }
+    let events = read_cgroup_control(&child, "cgroup.events")
+        .map_err(CgroupChildRemoveError::Readback)?;
+    if parse_cgroup_populated(&events).map_err(CgroupChildRemoveError::Events)? {
+        return Err(CgroupChildRemoveError::NotEmpty);
+    }
+
+    let child_path = PathBuf::from(format!("/proc/self/fd/{}", child.as_raw_fd()));
+    let entries = fs::read_dir(&child_path).map_err(|source| CgroupChildRemoveError::Io {
+        path: child_path.clone(),
+        source,
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|source| CgroupChildRemoveError::Io {
+            path: child_path.clone(),
+            source,
+        })?;
+        let file_type = entry.file_type().map_err(|source| CgroupChildRemoveError::Io {
+            path: entry.path(),
+            source,
+        })?;
+        if file_type.is_dir() {
+            return Err(CgroupChildRemoveError::HasChildCgroups);
+        }
+    }
+
+    // SAFETY: parent is a retained directory descriptor and name is one safe
+    // component. The kernel refuses removal if the cgroup became populated or
+    // acquired a child after the checks above.
+    if unsafe { libc::unlinkat(parent.as_raw_fd(), name.0.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
+        return Err(CgroupChildRemoveError::Io {
+            path: PathBuf::from(name.0.to_string_lossy().as_ref()),
+            source: io::Error::last_os_error(),
+        });
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+pub(crate) enum CgroupChildRemoveError {
+    NotCgroup2,
+    NotDomain,
+    NotEmpty,
+    ControllersStillEnabled,
+    HasChildCgroups,
+    Readback(CgroupLimitVerificationError),
+    Events(CgroupKillError),
+    Io { path: PathBuf, source: io::Error },
+}
+
+impl std::fmt::Display for CgroupChildRemoveError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotCgroup2 => formatter.write_str("cgroup child is not on cgroup v2"),
+            Self::NotDomain => formatter.write_str("cgroup child is not a domain cgroup"),
+            Self::NotEmpty => formatter.write_str("cgroup child still contains processes"),
+            Self::ControllersStillEnabled => formatter.write_str("cgroup child still has controllers enabled for children"),
+            Self::HasChildCgroups => formatter.write_str("cgroup child still contains child cgroups"),
+            Self::Readback(source) => write!(formatter, "checking cgroup child before removal: {source}"),
+            Self::Events(source) => write!(formatter, "parsing cgroup child events: {source}"),
+            Self::Io { path, source } => write!(formatter, "removing cgroup child {}: {source}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for CgroupChildRemoveError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Readback(source) => Some(source),
+            Self::Events(source) => Some(source),
+            Self::Io { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum CgroupChildCreateError {
     NotCgroup2,
