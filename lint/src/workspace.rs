@@ -709,6 +709,15 @@ impl Workspace {
                 return Err(error);
             }
         };
+        if !latest_metadata.is_file()
+            || FileIdentity::from_metadata(&latest_metadata) != original_identity
+        {
+            let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "source was replaced during fix preparation",
+            ));
+        }
         let latest_content = match read_open_file(latest) {
             Ok(content) => content,
             Err(error) => {
@@ -716,9 +725,7 @@ impl Workspace {
                 return Err(error);
             }
         };
-        if FileIdentity::from_metadata(&latest_metadata) != original_identity
-            || latest_content != expected_content
-        {
+        if latest_content != expected_content {
             let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -746,6 +753,15 @@ impl Workspace {
                 return Err(error);
             }
         };
+        if !named_temporary_metadata.is_file()
+            || FileIdentity::from_metadata(&named_temporary_metadata) != replacement_identity
+        {
+            let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "temporary fix file was replaced before installation",
+            ));
+        }
         let named_temporary_content = match read_open_file(named_temporary) {
             Ok(content) => content,
             Err(error) => {
@@ -753,9 +769,7 @@ impl Workspace {
                 return Err(error);
             }
         };
-        if FileIdentity::from_metadata(&named_temporary_metadata) != replacement_identity
-            || named_temporary_content != replacement
-        {
+        if named_temporary_content != replacement {
             let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -782,10 +796,16 @@ impl Workspace {
 
         let installed = Self::open_unix_child(&directory, file_name, false)?;
         let installed_metadata = installed.metadata()?;
-        let installed_content = read_open_file(installed)?;
-        if FileIdentity::from_metadata(&installed_metadata) != replacement_identity
-            || installed_content != replacement
+        if !installed_metadata.is_file()
+            || FileIdentity::from_metadata(&installed_metadata) != replacement_identity
         {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "replacement entry changed during installation",
+            ));
+        }
+        let installed_content = read_open_file(installed)?;
+        if installed_content != replacement {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "replacement was changed by another process during installation",
@@ -901,6 +921,12 @@ impl Workspace {
 
 #[cfg(unix)]
 fn read_open_file(mut file: File) -> io::Result<String> {
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing to read a non-regular workspace entry",
+        ));
+    }
     let mut bytes = Vec::new();
     Read::take(&mut file, MAX_SOURCE_FILE_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_SOURCE_FILE_BYTES {
