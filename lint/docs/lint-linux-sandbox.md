@@ -91,6 +91,24 @@ The initial Linux support gate is therefore deliberately strict:
 
 Until all eight gates are met, the backend reports the corresponding capability as unavailable and `restricted` remains unavailable. `strict` additionally requires a reviewed seccomp policy and its own conformance suite.
 
+### Read-only cgroup v2 discovery
+
+The Linux-only `linux_sandbox` module now parses the current process's
+`/proc/self/mountinfo` and `/proc/self/cgroup` entries to locate the cgroup2
+mount and the process's actual cgroup directory. It reads
+`cgroup.controllers` and `cgroup.subtree_control` and reports the distinction
+between controllers visible to the current cgroup and controllers enabled for
+its children. Mountinfo path escapes are decoded before constructing paths.
+
+This probe is deliberately read-only. It does **not** test whether the process
+can create a child cgroup, write controller settings, or enforce a limit; file
+existence and controller visibility are not evidence of delegation. In
+particular, `required_controllers_visible` is only a prerequisite signal, not
+a `ResourceLimits::Verified` result. A later setup phase must create an owned
+child cgroup, apply the exact requested limits, read them back, and prove
+enforcement before starting untrusted code. It must also arrange placement
+before exec rather than spawning Cargo and moving it afterward.
+
 ## 5. Rust concepts and implementation boundaries
 
 The implementation will use a small number of Rust concepts deliberately:
