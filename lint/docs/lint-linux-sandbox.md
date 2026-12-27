@@ -341,7 +341,7 @@ Le processus Bubblewrap lui-même est maintenant lancé avec un environnement h�
 
 `supervise_blocked_bubblewrap` prend le `Child` rendu par le lanceur et conserve la supervision dans le cgroup d'exécution. Deux lecteurs concurrents drainent stdout et stderr ; chacun ne conserve que la limite demandée et signale la troncature, tout en continuant à vider le pipe pour éviter de bloquer le processus.
 
-Le superviseur surveille `try_wait`, le délai et le jeton d'annulation. En cas de délai ou d'annulation, il écrit dans `cgroup.kill`, attend que `cgroup.events` indique `populated 0`, puis récolte le processus direct. Après une sortie normale de Bubblewrap, il effectue également cette terminaison/vérification : le processus invité peut avoir laissé des descendants dans le cgroup ou des descripteurs de sortie ouverts.
+Le superviseur surveille `try_wait`, le délai et le jeton d'annulation. Des paramètres invalides déclenchent également une tentative de terminaison du cgroup avant le retour d'erreur, afin de ne pas abandonner un processus déjà lancé. En cas de délai ou d'annulation, il écrit dans `cgroup.kill`, attend que `cgroup.events` indique `populated 0`, puis récolte le processus direct. Après une sortie normale de Bubblewrap, il effectue également cette terminaison/vérification : le processus invité peut avoir laissé des descendants dans le cgroup ou des descripteurs de sortie ouverts.
 
 Si la terminaison du cgroup échoue ou expire, l'erreur est remontée comme nettoyage non confirmé ; le kill du processus Bubblewrap seul n'est utilisé qu'en mesure de dernier recours et n'est jamais présenté comme une terminaison complète de l'arbre. La sortie n'est donc pas renvoyée comme résultat propre lorsque le nettoyage n'a pas été vérifié.
 
