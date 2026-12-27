@@ -4024,9 +4024,9 @@ mod tests {
                 Path::new("/bin/true"),
                 &MountPlan::default(),
                 &missing_userns,
+                NetworkPolicy::Deny,
                 &cgroup,
-                            NetworkPolicy::Deny,
-),
+            ),
             Err(CgroupBlockedLaunchError::MissingUserNamespace)
         ));
 
@@ -4040,9 +4040,9 @@ mod tests {
                 Path::new("/bin/true"),
                 &MountPlan::default(),
                 &missing_pidns,
+                NetworkPolicy::Deny,
                 &cgroup,
-                            NetworkPolicy::Deny,
-),
+            ),
             Err(CgroupBlockedLaunchError::MissingPidNamespace)
         ));
 
@@ -4059,9 +4059,9 @@ mod tests {
                 Path::new("/bin/true"),
                 &MountPlan::default(),
                 &caller_proc,
+                NetworkPolicy::Deny,
                 &cgroup,
-                            NetworkPolicy::Deny,
-),
+            ),
             Err(CgroupBlockedLaunchError::CallerOwnsProcMount)
         ));
 
@@ -4077,9 +4077,9 @@ mod tests {
                 Path::new("/bin/true"),
                 &MountPlan::default(),
                 &caller_info_fd,
+                NetworkPolicy::Deny,
                 &cgroup,
-                            NetworkPolicy::Deny,
-),
+            ),
             Err(CgroupBlockedLaunchError::CallerOwnsInfoFd)
         ));
 
@@ -4096,9 +4096,9 @@ mod tests {
                 Path::new("/bin/true"),
                 &MountPlan::default(),
                 &caller_userns_fd,
+                NetworkPolicy::Deny,
                 &cgroup,
-                            NetworkPolicy::Deny,
-),
+            ),
             Err(CgroupBlockedLaunchError::CallerOwnsUsernsBlockFd)
         ));
     }
@@ -4121,9 +4121,9 @@ mod tests {
                 Path::new("/bin/true"),
                 &MountPlan::default(),
                 &arguments,
+                NetworkPolicy::Deny,
                 &cgroup,
-                            NetworkPolicy::Deny,
-),
+            ),
             Err(CgroupBlockedLaunchError::CallerOwnsBlockFd)
         ));
     }
@@ -4157,9 +4157,9 @@ mod tests {
                     executable,
                     &MountPlan::default(),
                     &arguments,
+                    NetworkPolicy::Deny,
                     &cgroup,
-                                    NetworkPolicy::Deny,
-),
+                ),
                 Err(CgroupBlockedLaunchError::CallerOwnsBindFd)
             ));
         }
@@ -4184,9 +4184,9 @@ mod tests {
                     executable,
                     &MountPlan::default(),
                     &arguments,
+                    NetworkPolicy::Deny,
                     &cgroup,
-                                    NetworkPolicy::Deny,
-),
+                ),
                 Err(CgroupBlockedLaunchError::CallerOwnsMounts)
             ));
         }
@@ -4211,9 +4211,9 @@ mod tests {
                 Path::new("/bin/true"),
                 &MountPlan::default(),
                 &arguments,
+                NetworkPolicy::Deny,
                 &cgroup,
-                            NetworkPolicy::Deny,
-),
+            ),
             Err(CgroupBlockedLaunchError::TeardownUnavailable(_))
         ));
     }
@@ -4236,17 +4236,17 @@ mod tests {
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
 
         let result = spawn_blocked_bubblewrap(
-            &executable,
-            &MountPlan::default(),
-            &[
+        let result =     &executable,
+        let result =     &MountPlan::default(),
+        let result =     &[
                 std::ffi::OsString::from("--unshare-user"),
             std::ffi::OsString::from("--unshare-pid"),
                 std::ffi::OsString::from("--"),
                 std::ffi::OsString::from("true"),
             ],
-            &File::open(directory.path()).unwrap(),
-                    NetworkPolicy::Deny,
-);
+        let result =     NetworkPolicy::Deny,
+        let result =     &File::open(directory.path()).unwrap(),
+        let result = );
         assert!(matches!(
             result,
             Err(CgroupBlockedLaunchError::TeardownUnavailable(
