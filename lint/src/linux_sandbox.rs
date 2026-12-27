@@ -2178,6 +2178,15 @@ fn path_for_directory_handle(directory: &File) -> Result<PathBuf, CgroupProbeErr
     Ok(resolved)
 }
 
+fn mount_options_match_access(options: &str, access: MountAccess) -> bool {
+    let is_read_only = options.split(',').any(|option| option == "ro");
+    let is_read_write = options.split(',').any(|option| option == "rw");
+    match access {
+        MountAccess::ReadOnly => is_read_only && !is_read_write,
+        MountAccess::ReadWrite => is_read_write && !is_read_only,
+    }
+}
+
 fn verify_child_mount_plan(
     child_pid: u32,
     mount_plan: &MountPlan,
@@ -2223,19 +2232,7 @@ fn verify_child_mount_plan(
             });
         }
 
-        let is_read_only = target_entry
-            .mount_options
-            .split(',')
-            .any(|option| option == "ro");
-        let is_read_write = target_entry
-            .mount_options
-            .split(',')
-            .any(|option| option == "rw");
-        let access_matches = match mount.access() {
-            MountAccess::ReadOnly => is_read_only && !is_read_write,
-            MountAccess::ReadWrite => is_read_write && !is_read_only,
-        };
-        if !access_matches {
+        if !mount_options_match_access(&target_entry.mount_options, mount.access()) {
             return Err(CgroupBlockedLaunchError::MountAccessMismatch {
                 destination: destination.to_path_buf(),
                 expected: mount.access(),
@@ -2346,6 +2343,15 @@ mod tests {
         fs::create_dir(&source).unwrap();
 
         assert_eq!(path_for_directory_handle(&handle).unwrap(), renamed);
+    }
+
+    #[test]
+    fn mountinfo_access_options_must_match_the_mount_plan() {
+        assert!(mount_options_match_access("ro,relatime", MountAccess::ReadOnly));
+        assert!(!mount_options_match_access("rw,relatime", MountAccess::ReadOnly));
+        assert!(mount_options_match_access("rw,nosuid", MountAccess::ReadWrite));
+        assert!(!mount_options_match_access("ro,nosuid", MountAccess::ReadWrite));
+        assert!(!mount_options_match_access("ro,rw", MountAccess::ReadOnly));
     }
 
     #[test]
