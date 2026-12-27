@@ -483,15 +483,28 @@ mod tests {
     }
 
     #[test]
-    fn cloned_directory_handles_have_the_same_source_identity() {
+    fn mount_plan_rejects_duplicate_directory_inode_handles() {
         let directory = tempfile::tempdir().unwrap();
         let handle = Workspace::open_unix_directory_absolute(directory.path()).unwrap();
-        let clone = handle.try_clone().unwrap();
+        let duplicate = handle.try_clone().unwrap();
+        let mut plan = MountPlan::default();
 
-        let original = handle.metadata().unwrap();
-        let duplicate = clone.metadata().unwrap();
-        assert_eq!(original.dev(), duplicate.dev());
-        assert_eq!(original.ino(), duplicate.ino());
+        plan.add_pinned(
+            directory.path(),
+            handle,
+            Path::new("/first"),
+            MountAccess::ReadOnly,
+        )
+        .unwrap();
+        assert!(matches!(
+            plan.add_pinned(
+                directory.path(),
+                duplicate,
+                Path::new("/second"),
+                MountAccess::ReadWrite,
+            ),
+            Err(MountPlanError::SourceConflict(_))
+        ));
     }
 
     #[test]
