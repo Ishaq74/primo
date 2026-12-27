@@ -2703,6 +2703,29 @@ mod tests {
     }
 
     #[test]
+    fn blocked_launcher_does_not_parse_payload_arguments_as_mount_options() {
+        let directory = tempdir().unwrap();
+        let cgroup = File::open(directory.path()).unwrap();
+        let arguments = [
+            std::ffi::OsString::from("--"),
+            std::ffi::OsString::from("/bin/true"),
+            std::ffi::OsString::from("--bind"),
+            std::ffi::OsString::from("/tmp"),
+            std::ffi::OsString::from("/tmp"),
+        ];
+
+        assert!(matches!(
+            spawn_blocked_bubblewrap(
+                Path::new("/bin/true"),
+                &MountPlan::default(),
+                &arguments,
+                &cgroup,
+            ),
+            Err(CgroupBlockedLaunchError::TeardownUnavailable(_))
+        ));
+    }
+
+    #[test]
     fn blocked_launcher_is_killed_without_release_when_cgroup_placement_fails() {
         use std::os::unix::fs::PermissionsExt;
 
