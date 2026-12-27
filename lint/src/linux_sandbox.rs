@@ -295,6 +295,8 @@ pub(crate) fn create_cgroup_child(
         return Err(CgroupChildCreateError::Io(io::Error::last_os_error()));
     }
 
+    // Every failure after mkdirat must attempt to remove the directory created
+    // by this call. Otherwise a failed preflight leaks a cgroup child.
     // SAFETY: the same retained parent descriptor and validated component are
     // used for a no-follow directory open. Ownership transfers on success.
     let descriptor = unsafe {
@@ -309,7 +311,11 @@ pub(crate) fn create_cgroup_child(
         )
     };
     if descriptor < 0 {
-        return Err(CgroupChildCreateError::Io(io::Error::last_os_error()));
+        return Err(cleanup_created_cgroup_child(
+            parent,
+            name,
+            io::Error::last_os_error(),
+        ));
     }
 
     // SAFETY: openat returned a new descriptor, transferred exactly once.
@@ -319,16 +325,49 @@ pub(crate) fn create_cgroup_child(
     if unsafe { libc::fstatfs(child.as_raw_fd(), filesystem.as_mut_ptr()) } != 0 {
         let source = io::Error::last_os_error();
         drop(child);
-        return Err(CgroupChildCreateError::Io(source));
+        return Err(cleanup_created_cgroup_child(parent, name, source));
     }
     // SAFETY: fstatfs succeeded and initialized the structure.
     let filesystem = unsafe { filesystem.assume_init() };
     const CGROUP2_SUPER_MAGIC: libc::c_long = 0x6367_7270;
     if filesystem.f_type as libc::c_long != CGROUP2_SUPER_MAGIC {
         drop(child);
-        return Err(CgroupChildCreateError::NotCgroup2);
+        return match remove_created_cgroup_child(parent, name) {
+            Ok(()) => Err(CgroupChildCreateError::NotCgroup2),
+            Err(cleanup_error) => Err(CgroupChildCreateError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("created child is not on cgroup v2; cleanup also failed: {cleanup_error}"),
+            ))),
+        };
     }
     Ok(child)
+}
+
+fn cleanup_created_cgroup_child(
+    parent: &File,
+    name: &CgroupChildName,
+    primary_error: io::Error,
+) -> CgroupChildCreateError {
+    match remove_created_cgroup_child(parent, name) {
+        Ok(()) => CgroupChildCreateError::Io(primary_error),
+        Err(cleanup_error) => CgroupChildCreateError::Io(io::Error::new(
+            primary_error.kind(),
+            format!("{primary_error}; failed to remove the newly created child: {cleanup_error}"),
+        )),
+    }
+}
+
+fn remove_created_cgroup_child(parent: &File, name: &CgroupChildName) -> io::Result<()> {
+    // SAFETY: parent is a live directory descriptor and name is one validated
+    // NUL-terminated component. AT_REMOVEDIR removes only the named directory.
+    let result = unsafe {
+        libc::unlinkat(parent.as_raw_fd(), name.0.as_ptr(), libc::AT_REMOVEDIR)
+    };
+    if result < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 
@@ -397,8 +436,7 @@ pub(crate) fn probe_cgroup_controller_readiness(
             source: io::Error::last_os_error(),
         });
     }
-    // SAFETY: fstatfs succeeded and initialized the structure.
-    let filesystem = unsafe { filesystem.assume_init() };
+    // SAFETY: fstatfs succeeded and initialized the structure.    let filesystem = unsafe { filesystem.assume_init() };
     const CGROUP2_SUPER_MAGIC: libc::c_long = 0x6367_7270;
     if filesystem.f_type as libc::c_long != CGROUP2_SUPER_MAGIC {
         return Err(CgroupControllerReadinessError::NotCgroup2);
@@ -797,8 +835,7 @@ pub(crate) fn supervise_blocked_bubblewrap(
     timeout: Duration,
     max_output_bytes: usize,
     cancellation: &crate::execution::CancellationToken,
-) -> Result<crate::execution::ExecutionOutput, crate::execution::ExecutionError> {
-    use crate::execution::{ExecutionError, ExecutionOutput, ProcessStatus};
+) -> Result<crate::execution::ExecutionOutput, crate::execution::ExecutionError> {    use crate::execution::{ExecutionError, ExecutionOutput, ProcessStatus};
 
     if timeout.is_zero() || max_output_bytes == 0 {
         // No reader will be started for invalid parameters; close the read
@@ -1197,8 +1234,7 @@ pub(crate) fn move_process_to_cgroup(
         // cgroup.procs accepts one PID command per write.
         // SAFETY: command remains alive and readable for the duration of write.
         let written = unsafe {
-            libc::write(file.as_raw_fd(), command.as_ptr().cast(), command.len())
-        };
+            libc::write(file.as_raw_fd(), command.as_ptr().cast(), command.len())        };
         if written < 0 {
             let source = io::Error::last_os_error();
             if source.kind() == io::ErrorKind::Interrupted {
@@ -1598,7 +1634,6 @@ fn read_cgroup_control(
         .map_err(|source| CgroupLimitVerificationError::Io { path, source })?;
     Ok(contents)
 }
-
 #[derive(Debug)]
 pub(crate) enum CgroupLimitApplyError {
     NotCgroup2,
@@ -1902,7 +1937,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn child_creation_refuses_non_cgroup_filesystem_without_following_paths() {
+    fn child_creation_cleans_up_when_parent_is_not_cgroup2() {
         let parent = tempdir().unwrap();
         let parent_handle = File::open(parent.path()).unwrap();
         let name = CgroupChildName::new("sandbox-test").unwrap();
@@ -1911,7 +1946,7 @@ mod tests {
             create_cgroup_child(&parent_handle, &name),
             Err(CgroupChildCreateError::NotCgroup2)
         ));
-        assert!(parent.path().join("sandbox-test").is_dir());
+        assert!(!parent.path().join("sandbox-test").exists());
     }
 
     #[cfg(target_os = "linux")]
@@ -1997,8 +2032,7 @@ mod tests {
             plan.verify_readback(&File::open(directory.path()).unwrap()),
             Err(CgroupLimitVerificationError::Mismatch {
                 expected: 1024, actual: 2048, ..
-            })
-        ));
+            })        ));
     }
 
     #[test]
