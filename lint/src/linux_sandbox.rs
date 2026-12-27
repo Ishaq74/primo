@@ -801,6 +801,7 @@ pub(crate) fn supervise_blocked_bubblewrap(
     use crate::execution::{ExecutionError, ExecutionOutput, ProcessStatus};
 
     if timeout.is_zero() || max_output_bytes == 0 {
+        terminate_blocked_cgroup(child, cgroup_directory)?;
         return Err(ExecutionError::InvalidDecision);
     }
 
