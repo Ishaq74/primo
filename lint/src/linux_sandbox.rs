@@ -838,18 +838,17 @@ fn validate_inherited_directories(
 /// Spawn Bubblewrap with its exec barrier closed, place its PID in the target
 /// cgroup, verify membership, and only then release the barrier.
 ///
-/// The executable must be a trusted Bubblewrap binary. Caller arguments are
-/// inserted before every caller argument; this function owns --block-fd 0 and
-/// refuses caller-supplied block-fd options to avoid ambiguous barrier setup.
-/// `inherited_directories` must contain the exact handles referenced by any
-/// `--bind-fd`/`--ro-bind-fd` arguments, and their owners must remain alive
-/// through this call. Only these descriptors are made inheritable in the child.
+/// The executable must be a trusted Bubblewrap binary. The mount plan owns
+/// every source handle and generates the matching `--bind-fd` arguments and
+/// descriptor allowlist together. This function owns `--block-fd 0` and
+/// refuses caller-supplied block-fd or bind-fd options. Only the plan's source
+/// descriptors are made inheritable in the child.
 /// On every failure after spawn, the blocked launcher is killed and waited
 /// before its pipe is closed.
 pub(crate) fn spawn_blocked_bubblewrap(
     executable: &Path,
+    mount_plan: &MountPlan,
     arguments: &[std::ffi::OsString],
-    inherited_directories: &[&File],
     cgroup_directory: &File,
 ) -> Result<Child, CgroupBlockedLaunchError> {
     if !executable.is_absolute() {
@@ -861,6 +860,17 @@ pub(crate) fn spawn_blocked_bubblewrap(
     }) {
         return Err(CgroupBlockedLaunchError::CallerOwnsBlockFd);
     }
+    if arguments.iter().any(|argument| {
+        argument == std::ffi::OsStr::new("--bind-fd")
+            || argument.to_string_lossy().starts_with("--bind-fd=")
+            || argument == std::ffi::OsStr::new("--ro-bind-fd")
+            || argument.to_string_lossy().starts_with("--ro-bind-fd=")
+    }) {
+        return Err(CgroupBlockedLaunchError::CallerOwnsBindFd);
+    }
+
+    let (mut mount_arguments, inherited_directories) = mount_plan.bubblewrap_arguments();
+    mount_arguments.extend_from_slice(arguments);
 
     require_cgroup_kill_control(cgroup_directory)
         .map_err(CgroupBlockedLaunchError::TeardownUnavailable)?;
@@ -871,14 +881,14 @@ pub(crate) fn spawn_blocked_bubblewrap(
     command
         .arg("--block-fd")
         .arg("0")
-        .args(arguments)
+        .args(&mount_arguments)
         .env_clear()
         .current_dir("/")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    configure_inherited_directories(&mut command, inherited_directories)?;
+    configure_inherited_directories(&mut command, &inherited_directories)?;
 
     let mut child = command.spawn().map_err(CgroupBlockedLaunchError::Spawn)?;
     let placement = move_process_to_cgroup(cgroup_directory, child.id());
@@ -920,7 +930,8 @@ pub(crate) fn supervise_blocked_bubblewrap(
     max_output_bytes: usize,
     cancellation: &crate::execution::CancellationToken,
 ) -> Result<crate::execution::ExecutionOutput, crate::execution::ExecutionError> {
-    use crate::execution::{ExecutionError, ExecutionOutput, ProcessStatus};
+    use crate::linux_sandbox_plan::MountPlan;
+use crate::execution::{ExecutionError, ExecutionOutput, ProcessStatus};
 
     if timeout.is_zero() || max_output_bytes == 0 {
         // No reader will be started for invalid parameters; close the read
@@ -1224,6 +1235,7 @@ fn join_bubblewrap_readers(
 pub(crate) enum CgroupBlockedLaunchError {
     ExecutableMustBeAbsolute,
     CallerOwnsBlockFd,
+    CallerOwnsBindFd,
     TeardownUnavailable(CgroupKillError),
     InheritedDescriptorReserved(RawFd),
     InheritedDescriptorNotDirectory(RawFd),
@@ -1239,6 +1251,7 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
         match self {
             Self::ExecutableMustBeAbsolute => formatter.write_str("Bubblewrap executable path must be absolute"),
             Self::CallerOwnsBlockFd => formatter.write_str("caller must not supply --block-fd; the launcher owns it"),
+            Self::CallerOwnsBindFd => formatter.write_str("bind-fd options must be generated from the pinned mount plan"),
             Self::TeardownUnavailable(source) => write!(formatter, "safe cgroup teardown is unavailable: {source}"),
             Self::InheritedDescriptorReserved(descriptor) => write!(formatter, "inherited directory descriptor {descriptor} overlaps standard I/O"),
             Self::InheritedDescriptorNotDirectory(descriptor) => write!(formatter, "inherited descriptor {descriptor} does not refer to a directory"),
@@ -2471,8 +2484,8 @@ mod tests {
 
         let result = spawn_blocked_bubblewrap(
             &executable,
+            &MountPlan::default(),
             &[std::ffi::OsString::from("--"), std::ffi::OsString::from("true")],
-            &[],
             &File::open(directory.path()).unwrap(),
         );
         assert!(matches!(
