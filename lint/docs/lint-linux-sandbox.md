@@ -103,7 +103,7 @@ its children. Mountinfo path escapes are decoded before constructing paths.
 This probe is deliberately read-only. It does **not** test whether the process
 can create a child cgroup, write controller settings, or enforce a limit; file
 existence and controller visibility are not evidence of delegation. In
-particular, `required_controllers_visible` is only a prerequisite signal, not
+particular, `required_controllers_enabled_for_children` is only a prerequisite signal, not
 a `ResourceLimits::Verified` result. A later setup phase must create an owned
 child cgroup, apply the exact requested limits, read them back, and prove
 enforcement before starting untrusted code. It must also arrange placement
