@@ -360,3 +360,67 @@ Le superviseur surveille `try_wait`, le délai et le jeton d'annulation. Des par
 Si la terminaison du cgroup échoue ou expire, l'erreur est remontée comme nettoyage non confirmé ; le kill du processus Bubblewrap seul n'est utilisé qu'en mesure de dernier recours, avec une attente de récolte bornée à cinq secondes, et n'est jamais présenté comme une terminaison complète de l'arbre. La sortie n'est donc pas renvoyée comme résultat propre lorsque le nettoyage n'a pas été vérifié.
 
 Le statut de sortie est converti via `ProcessStatus` dans `execution.rs`. La lecture Linux utilise des lecteurs non bloquants interruptibles propres au module : ils peuvent être arrêtés et joints même si le kill cgroup échoue et que des descendants gardent les pipes ouverts. Après confirmation du cgroup vide, le superviseur laisse au plus une seconde pour vider les pipes ; si un descripteur a été transmis hors de l'arbre, il arrête les lecteurs et marque la sortie comme tronquée plutôt que de bloquer indéfiniment. Deux tests unitaires vérifient la limite de capture et l'arrêt avant EOF. Les tests de bout en bout avec un vrai cgroup v2 délégué restent nécessaires ; aucun test n'a été exécuté dans cet environnement et aucune validation d'exécution n'est revendiquée.
+
+### Transmission des handles de répertoire à Bubblewrap
+
+Le montage doit être construit à partir des descripteurs de répertoire conservés,
+et non à partir des chemins sources enregistrés dans `MountPlan`. Bubblewrap
+fournit `--bind-fd FD DEST` et `--ro-bind-fd FD DEST` depuis la version
+upstream 0.10.0. Ces options acceptent un descripteur désignant un répertoire
+ou un chemin ouvert ; le backend devra refuser toute version plus ancienne,
+sauf si un backport précis a été identifié et testé. La simple présence de
+l'exécutable ne suffit pas : la vérification de version et de l'option fait
+partie du préflight.
+
+Le contrat de transmission est le suivant :
+
+1. Le workspace ouvre chaque source autorisée relativement à son handle racine,
+   sans suivre les liens symboliques, et conserve le `File` obtenu jusqu'à la
+   fin de la préparation du montage.
+2. Le descripteur reste `CLOEXEC` dans le processus Primo. Au lancement de
+   Bubblewrap, seul le processus enfant doit rendre les descripteurs explicitement
+   sélectionnés héritables, dans le chemin `pre_exec` de la commande. Il ne faut
+   jamais retirer `CLOEXEC` sur le handle du parent : cela créerait une fenêtre
+   de fuite vers d'autres exécutions concurrentes.
+3. Le backend passe le numéro de descripteur et la destination sandbox dans
+   `--bind-fd` ou `--ro-bind-fd`. Les handles restent possédés par le parent
+   Rust pendant le spawn et la préparation ; la copie héritée est utilisée par
+   Bubblewrap. Les autres descripteurs restent fermés à l'exec.
+4. Le backend ne lance jamais un montage source avec `--bind SRC DEST` ou
+   `--ro-bind SRC DEST` lorsque l'identité du répertoire dépend du handle
+   Workspace. Un chemin canonique n'est pas un substitut à un handle épinglé.
+
+Une nuance de sécurité doit rester documentée : Bubblewrap ne peut pas monter
+directement un descripteur provenant de l'autre user namespace. Son implémentation
+résout donc le chemin magique `/proc/self/fd/FD`, effectue le bind mount, puis
+compare le couple périphérique/inode du montage obtenu avec celui du descripteur
+fourni. En cas de divergence, elle interrompt la configuration. Cette vérification
+post-montage est une partie essentielle du contrat ; il ne faut ni la contourner,
+ni supposer que le simple passage de `--bind-fd` rend toute version ou tout
+fork de Bubblewrap équivalent.
+
+La fermeture des descripteurs par Bubblewrap est également explicite : le
+descripteur associé à l'opération de bind est conservé pendant la configuration,
+puis fermé après le montage vérifié. Le backend doit néanmoins tester le
+comportement sur la version minimale retenue, notamment avec plusieurs handles,
+des montages imbriqués refusés par le plan, et une substitution concurrente du
+chemin d'origine.
+
+Tests requis avant intégration au lanceur :
+
+- un test de commande vérifie que chaque bind utilise le bon numéro de FD et
+  l'option lecture seule ou lecture-écriture attendue ;
+- un test de spawn prouve que le FD est `CLOEXEC` dans Primo et hérité seulement
+  par le processus Bubblewrap sélectionné ;
+- un test réel lance Bubblewrap avec un handle ouvert, renomme puis remplace le
+  chemin source avant le montage, et vérifie que le contenu monté correspond
+  toujours à l'objet ouvert initialement ;
+- un test négatif vérifie qu'une version sans `--bind-fd`, un FD invalide ou
+  un échec de vérification du montage interdit tout lancement Cargo.
+
+Aucun protocole de transmission n'est encore intégré au backend. La méthode
+Workspace actuelle conserve les handles et les marque `CLOEXEC` ; elle ne
+les rend pas héritables. Le futur lanceur devra encapsuler l'héritage dans un
+helper dédié, avec des tests sur le vrai Bubblewrap retenu. Tant que ce contrat
+n'est pas réalisé et testé, `MountPlan` reste un plan de validation de chemins,
+pas une frontière de montage sécurisée.
