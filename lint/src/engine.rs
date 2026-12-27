@@ -993,17 +993,26 @@ fn cleanup_prepared_fixes(files: &[PreparedFix]) -> Vec<String> {
         match fs::remove_file(&file.temporary_path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => failures.push(format!("cannot remove temporary file {}: {error}", file.temporary_path.display())),
+            Err(error) => failures.push(format!(
+                "cannot remove temporary file {}: {error}",
+                file.temporary_path.display()
+            )),
         }
         match fs::read_dir(&file.backup_directory) {
             Ok(mut entries) if entries.next().is_none() => {
                 if let Err(error) = fs::remove_dir(&file.backup_directory) {
-                    failures.push(format!("cannot remove empty backup directory {}: {error}", file.backup_directory.display()));
+                    failures.push(format!(
+                        "cannot remove empty backup directory {}: {error}",
+                        file.backup_directory.display()
+                    ));
                 }
             }
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => failures.push(format!("cannot inspect backup directory {}: {error}", file.backup_directory.display())),
+            Err(error) => failures.push(format!(
+                "cannot inspect backup directory {}: {error}",
+                file.backup_directory.display()
+            )),
         }
     }
     failures
@@ -1011,7 +1020,11 @@ fn cleanup_prepared_fixes(files: &[PreparedFix]) -> Vec<String> {
 
 #[cfg(not(unix))]
 fn format_cleanup_failures(failures: &[String]) -> String {
-    if failures.is_empty() { String::new() } else { format!("; cleanup incomplete: {}", failures.join("; ")) }
+    if failures.is_empty() {
+        String::new()
+    } else {
+        format!("; cleanup incomplete: {}", failures.join("; "))
+    }
 }
 
 #[cfg(not(unix))]
@@ -1453,8 +1466,10 @@ mod fix_transaction_tests {
 
         let failures = cleanup_prepared_fixes(&prepared);
 
-        assert!(failures.iter().any(|failure| failure.contains(&temporary_path.display().to_string())));
-        assert!(backup_directory.exists() == false);
+        assert!(failures
+            .iter()
+            .any(|failure| failure.contains(&temporary_path.display().to_string())));
+        assert!(!backup_directory.exists());
         fs::remove_dir(&temporary_path).unwrap();
     }
 
