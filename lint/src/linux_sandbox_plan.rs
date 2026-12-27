@@ -101,8 +101,15 @@ impl MountPlan {
 
         // Open first: the live descriptor pins the selected object while the
         // subsequent path checks verify that the spelling still names it.
-        let source_handle =
-            Workspace::open_unix_directory_absolute(source).map_err(map_source_open_error)?;
+        let source_handle = match Workspace::open_unix_directory_absolute(source) {
+            Ok(handle) => handle,
+            Err(error) => {
+                return match validate_source_directory(source) {
+                    Err(validation_error) => Err(validation_error),
+                    Ok(_) => Err(MountPlanError::SourceUnavailable(error.to_string())),
+                };
+            }
+        };
         let (source, expected_metadata) = validate_source_directory(source)?;
         ensure_handle_matches_path(&source_handle, &expected_metadata)?;
 
@@ -226,14 +233,6 @@ impl MountPlan {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.mounts.is_empty()
-    }
-}
-
-fn map_source_open_error(error: std::io::Error) -> MountPlanError {
-    match error.raw_os_error() {
-        Some(libc::ELOOP) => MountPlanError::SourceIsSymlink,
-        Some(libc::ENOTDIR) => MountPlanError::SourceIsNotDirectory,
-        _ => MountPlanError::SourceUnavailable(error.to_string()),
     }
 }
 
