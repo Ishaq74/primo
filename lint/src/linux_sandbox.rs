@@ -1131,6 +1131,121 @@ fn validate_inherited_directories(
     Ok(descriptors)
 }
 
+fn clear_descriptor_close_on_exec(descriptor: RawFd) -> io::Result<()> {
+    // SAFETY: fcntl only inspects/updates flags on this live descriptor.
+    let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: F_SETFD updates only descriptor flags.
+    if unsafe { libc::fcntl(descriptor, libc::F_SETFD, flags & !libc::FD_CLOEXEC) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+struct CgroupWatchdog {
+    process: Child,
+    disarm_writer: Option<std::os::unix::net::UnixStream>,
+}
+
+impl CgroupWatchdog {
+    fn ensure_running(&mut self) -> Result<(), CgroupBlockedLaunchError> {
+        match self
+            .process
+            .try_wait()
+            .map_err(CgroupBlockedLaunchError::WatchdogStatus)?
+        {
+            None => Ok(()),
+            Some(status) => Err(CgroupBlockedLaunchError::WatchdogExited(status.code())),
+        }
+    }
+
+    fn disarm(&mut self) -> Result<(), CgroupBlockedLaunchError> {
+        if let Some(mut writer) = self.disarm_writer.take() {
+            writer
+                .write_all(&[0])
+                .map_err(CgroupBlockedLaunchError::WatchdogDisarm)?;
+            drop(writer);
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            match self
+                .process
+                .try_wait()
+                .map_err(CgroupBlockedLaunchError::WatchdogStatus)?
+            {
+                Some(status) if status.success() => return Ok(()),
+                Some(status) => {
+                    return Err(CgroupBlockedLaunchError::WatchdogExited(status.code()));
+                }
+                None if Instant::now() >= deadline => {
+                    let _ = self.process.kill();
+                    let _ = self.process.wait();
+                    return Err(CgroupBlockedLaunchError::WatchdogTimeout);
+                }
+                None => thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    }
+}
+
+fn spawn_cgroup_watchdog(
+    cgroup_directory: &File,
+) -> Result<CgroupWatchdog, CgroupBlockedLaunchError> {
+    let kill_writer =
+        open_cgroup_kill_writer(cgroup_directory)
+            .map_err(CgroupBlockedLaunchError::TeardownUnavailable)?;
+    let (control_reader, disarm_writer) =
+        std::os::unix::net::UnixStream::pair().map_err(CgroupBlockedLaunchError::WatchdogSpawn)?;
+    let kill_fd = kill_writer.as_raw_fd();
+    let control_fd = control_reader.as_raw_fd();
+    set_descriptor_close_on_exec(kill_fd)?;
+    set_descriptor_close_on_exec(control_fd)?;
+    set_descriptor_close_on_exec(disarm_writer.as_raw_fd())?;
+
+    // SAFETY: getpid has no preconditions.
+    let parent_pid = unsafe { libc::getpid() };
+    let executable = std::env::current_exe().map_err(CgroupBlockedLaunchError::WatchdogSpawn)?;
+    let mut command = Command::new(executable);
+    command
+        .arg("__sandbox-watchdog")
+        .arg(parent_pid.to_string())
+        .arg(kill_fd.to_string())
+        .arg(control_fd.to_string())
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    use std::os::unix::process::CommandExt;
+
+    // SAFETY: the closure only changes descriptor flags using fcntl. The
+    // parent keeps both descriptors alive until spawn returns.
+    unsafe {
+        command.pre_exec(move || {
+            clear_descriptor_close_on_exec(kill_fd)?;
+            clear_descriptor_close_on_exec(control_fd)?;
+            Ok(())
+        });
+    }
+
+    let process = command
+        .spawn()
+        .map_err(CgroupBlockedLaunchError::WatchdogSpawn)?;
+    drop(kill_writer);
+    drop(control_reader);
+
+    let mut watchdog = CgroupWatchdog {
+        process,
+        disarm_writer: Some(disarm_writer),
+    };
+    watchdog.ensure_running()?;
+    Ok(watchdog)
+}
+
 fn write_current_pid_to_cgroup_procs(descriptor: RawFd) -> io::Result<()> {
     // SAFETY: getpid has no preconditions and is async-signal-safe.
     let process_id = unsafe { libc::getpid() };
