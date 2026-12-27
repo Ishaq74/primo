@@ -1351,6 +1351,14 @@ pub(crate) fn spawn_blocked_bubblewrap(
     if !executable.is_absolute() {
         return Err(CgroupBlockedLaunchError::ExecutableMustBeAbsolute);
     }
+    if limits.wall_time_seconds == 0
+        || limits.max_output_bytes == 0
+        || limits.max_processes == 0
+        || limits.max_memory_bytes == 0
+        || limits.max_disk_bytes == 0
+    {
+        return Err(CgroupBlockedLaunchError::InvalidResourceLimits);
+    }
     let separator = arguments
         .iter()
         .position(|argument| argument == std::ffi::OsStr::new("--"))
@@ -1958,6 +1966,7 @@ pub(crate) enum CgroupBlockedLaunchError {
     MissingCommand,
     MissingUserNamespace,
     MissingPidNamespace,
+    InvalidResourceLimits,
     CallerOwnsProcMount,
     CallerOwnsNetworkNamespace,
     CallerOwnsInfoFd,
@@ -2031,6 +2040,7 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
             Self::MissingCommand => formatter.write_str("Bubblewrap command is missing after the -- separator"),
             Self::MissingUserNamespace => formatter.write_str("Bubblewrap sandbox launch requires --unshare-user"),
             Self::MissingPidNamespace => formatter.write_str("Bubblewrap sandbox launch requires --unshare-pid"),
+            Self::InvalidResourceLimits => formatter.write_str("sandbox resource limits must all be non-zero"),
             Self::CallerOwnsProcMount => formatter.write_str("caller must not supply --proc; the launcher owns the isolated procfs mount"),
             Self::CallerOwnsNetworkNamespace => formatter.write_str("caller must not supply network namespace options; the launcher applies the network policy"),
             Self::CallerOwnsInfoFd => formatter.write_str("caller must not supply --info-fd; the launcher owns it"),
@@ -4129,6 +4139,32 @@ mod tests {
             Some("--unshare-net")
         );
         assert_eq!(network_namespace_option(NetworkPolicy::Allow), None);
+    }
+
+    #[test]
+    fn launcher_rejects_zero_resource_limits_before_cgroup_access() {
+        let limits = ResourceLimits {
+            max_memory_bytes: 0,
+            ..ResourceLimits::default()
+        };
+        let arguments = [
+            std::ffi::OsString::from("--unshare-user"),
+            std::ffi::OsString::from("--unshare-pid"),
+            std::ffi::OsString::from("--"),
+            std::ffi::OsString::from("/bin/true"),
+        ];
+
+        assert!(matches!(
+            spawn_blocked_bubblewrap(
+                Path::new("/bin/true"),
+                &MountPlan::default(),
+                &arguments,
+                NetworkPolicy::Deny,
+                limits,
+                &File::open("/").unwrap(),
+            ),
+            Err(CgroupBlockedLaunchError::InvalidResourceLimits)
+        ));
     }
 
     #[test]
