@@ -3450,6 +3450,59 @@ mod tests {
     }
 
     #[test]
+    fn launcher_requires_and_owns_bubblewrap_userns_bootstrap_options() {
+        let directory = tempdir().unwrap();
+        let cgroup = File::open(directory.path()).unwrap();
+
+        let missing_userns = [
+            std::ffi::OsString::from("--"),
+            std::ffi::OsString::from("/bin/true"),
+        ];
+        assert!(matches!(
+            spawn_blocked_bubblewrap(
+                Path::new("/bin/true"),
+                &MountPlan::default(),
+                &missing_userns,
+                &cgroup,
+            ),
+            Err(CgroupBlockedLaunchError::MissingUserNamespace)
+        ));
+
+        let caller_info_fd = [
+            std::ffi::OsString::from("--unshare-user"),
+            std::ffi::OsString::from("--info-fd=9"),
+            std::ffi::OsString::from("--"),
+            std::ffi::OsString::from("/bin/true"),
+        ];
+        assert!(matches!(
+            spawn_blocked_bubblewrap(
+                Path::new("/bin/true"),
+                &MountPlan::default(),
+                &caller_info_fd,
+                &cgroup,
+            ),
+            Err(CgroupBlockedLaunchError::CallerOwnsInfoFd)
+        ));
+
+        let caller_userns_fd = [
+            std::ffi::OsString::from("--unshare-user"),
+            std::ffi::OsString::from("--userns-block-fd"),
+            std::ffi::OsString::from("9"),
+            std::ffi::OsString::from("--"),
+            std::ffi::OsString::from("/bin/true"),
+        ];
+        assert!(matches!(
+            spawn_blocked_bubblewrap(
+                Path::new("/bin/true"),
+                &MountPlan::default(),
+                &caller_userns_fd,
+                &cgroup,
+            ),
+            Err(CgroupBlockedLaunchError::CallerOwnsUsernsBlockFd)
+        ));
+    }
+
+    #[test]
     fn blocked_launcher_keeps_ownership_of_the_barrier_fd_option() {
         let directory = tempdir().unwrap();
         let cgroup = File::open(directory.path()).unwrap();
