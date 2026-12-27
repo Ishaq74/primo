@@ -143,6 +143,13 @@ impl Workspace {
         &self.input_root
     }
 
+    /// Open a directory relative to the retained workspace root.
+    ///
+    /// The returned descriptor refers to the opened directory object, not to
+    /// the path spelling used to reach it. Renaming or replacing that path
+    /// later does not retarget this handle. The caller must retain the handle
+    /// for as long as it relies on that identity; this method does not make the
+    /// descriptor inheritable across exec or pass it to a sandbox process.
     #[cfg(unix)]
     pub(crate) fn open_unix_directory_relative(&self, relative: &Path) -> io::Result<File> {
         let mut directory = self.duplicate_root_handle()?;
