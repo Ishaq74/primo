@@ -446,6 +446,8 @@ symbolique et compare l'identité device/inode du handle avec celle observée
 pendant la validation. `add_workspace_directory` ouvre un chemin relatif depuis le handle racine
 existant ; `add_pinned` permet aussi de fournir directement un handle déjà
 conservé par `Workspace` et refuse si le chemin ne désigne plus le même objet.
+Le plan refuse aussi deux handles vers le même inode, même si leurs graphies
+de chemin diffèrent, ainsi que les sources qui se recouvrent lexicalement.
 `bubblewrap_arguments` construit les options `--bind-fd` ou `--ro-bind-fd`
 et renvoie dans le même ordre la liste exacte des handles à transmettre au
 lanceur. Le plan possède les handles pendant toute sa durée de vie.
