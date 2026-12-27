@@ -1238,6 +1238,24 @@ fn spawn_cgroup_watchdog(
     drop(kill_writer);
     drop(control_reader);
 
+    let mut disarm_writer = disarm_writer;
+    disarm_writer
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .map_err(CgroupBlockedLaunchError::WatchdogSpawn)?;
+    let mut ready = [0_u8; 1];
+    disarm_writer
+        .read_exact(&mut ready)
+        .map_err(CgroupBlockedLaunchError::WatchdogSpawn)?;
+    disarm_writer
+        .set_read_timeout(None)
+        .map_err(CgroupBlockedLaunchError::WatchdogSpawn)?;
+    if ready != [b'R'] {
+        return Err(CgroupBlockedLaunchError::WatchdogSpawn(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "sandbox watchdog sent an invalid readiness byte",
+        )));
+    }
+
     let mut watchdog = CgroupWatchdog {
         process,
         disarm_writer: Some(disarm_writer),
