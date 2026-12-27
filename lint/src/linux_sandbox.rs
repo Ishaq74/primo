@@ -95,6 +95,27 @@ impl BubblewrapVersion {
     }
 }
 
+impl std::fmt::Display for BubblewrapVersionError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MissingVersion => formatter.write_str("Bubblewrap --version output contains no version"),
+            Self::InvalidVersion => formatter.write_str("Bubblewrap version is not a stable major.minor.patch value"),
+            Self::UnsupportedVersion { found, minimum } => write!(
+                formatter,
+                "Bubblewrap {found} is too old; version {minimum} or newer is required for bind-fd mounts"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for BubblewrapVersionError {}
+
+impl std::fmt::Display for BubblewrapVersion {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
 fn parse_version_component(component: Option<&str>) -> Result<u32, BubblewrapVersionError> {
     let component = component.ok_or(BubblewrapVersionError::InvalidVersion)?;
     if component.is_empty() || !component.bytes().all(|byte| byte.is_ascii_digit()) {
