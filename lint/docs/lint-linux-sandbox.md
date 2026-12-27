@@ -98,7 +98,10 @@ The Linux-only `linux_sandbox` module now parses the current process's
 mount and the process's actual cgroup directory. It reads
 `cgroup.controllers` and `cgroup.subtree_control` and reports the distinction
 between controllers visible to the current cgroup and controllers enabled for
-its children. Mountinfo path escapes are decoded before constructing paths.
+its children. Mountinfo path escapes are decoded before constructing paths. The probe
+also rejects non-absolute or parent-traversing mount/cgroup paths before
+joining them, so malformed procfs path data cannot redirect controller reads
+outside the discovered cgroup mount.
 
 The first limit plan is intentionally narrower than a complete resource
 manager. It derives only `memory.max` from `max_memory_bytes` and `pids.max`
