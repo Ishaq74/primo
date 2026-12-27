@@ -335,3 +335,14 @@ Correction de construction des arguments : --block-fd 0 est désormais placé au
 
 
 Le processus Bubblewrap lui-même est maintenant lancé avec un environnement hôte vidé (env_clear), un répertoire courant fixé à "/" et stdout/stderr capturés dans des pipes. Aucun PATH, HOME, token ou variable arbitraire du processus Primo n'est hérité par le lanceur. L'environnement destiné à Cargo doit être construit explicitement dans la configuration Bubblewrap via les options de l'environnement invité, et les sorties doivent être lues de façon bornée par le superviseur. Cette primitive n'implémente pas encore cette lecture bornée.
+
+
+### Supervision du lanceur Bubblewrap et de son sous-arbre
+
+`supervise_blocked_bubblewrap` prend le `Child` rendu par le lanceur et conserve la supervision dans le cgroup d'exécution. Deux lecteurs concurrents drainent stdout et stderr ; chacun ne conserve que la limite demandée et signale la troncature, tout en continuant à vider le pipe pour éviter de bloquer le processus.
+
+Le superviseur surveille `try_wait`, le délai et le jeton d'annulation. En cas de délai ou d'annulation, il écrit dans `cgroup.kill`, attend que `cgroup.events` indique `populated 0`, puis récolte le processus direct. Après une sortie normale de Bubblewrap, il effectue également cette terminaison/vérification : le processus invité peut avoir laissé des descendants dans le cgroup ou des descripteurs de sortie ouverts.
+
+Si la terminaison du cgroup échoue ou expire, l'erreur est remontée comme nettoyage non confirmé ; le kill du processus Bubblewrap seul n'est utilisé qu'en mesure de dernier recours et n'est jamais présenté comme une terminaison complète de l'arbre. La sortie n'est donc pas renvoyée comme résultat propre lorsque le nettoyage n'a pas été vérifié.
+
+Les fonctions de capture bornée et de conversion du statut de sortie sont partagées depuis `execution.rs`, sans nouvelle dépendance. Deux tests unitaires vérifient la limite de capture et le cas où la sortie atteint exactement la limite. Les tests de bout en bout avec un vrai cgroup v2 délégué restent nécessaires ; aucun test n'a été exécuté dans cet environnement et aucune validation d'exécution n'est revendiquée.
