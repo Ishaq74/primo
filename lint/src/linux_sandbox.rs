@@ -4104,6 +4104,32 @@ mod tests {
     }
 
     #[test]
+    fn launcher_owns_network_namespace_options() {
+        let directory = tempdir().unwrap();
+        let cgroup = File::open(directory.path()).unwrap();
+
+        for option in ["--unshare-net", "--share-net", "--unshare-all"] {
+            let arguments = [
+                std::ffi::OsString::from("--unshare-user"),
+                std::ffi::OsString::from("--unshare-pid"),
+                std::ffi::OsString::from(option),
+                std::ffi::OsString::from("--"),
+                std::ffi::OsString::from("/bin/true"),
+            ];
+            assert!(matches!(
+                spawn_blocked_bubblewrap(
+                    Path::new("/bin/true"),
+                    &MountPlan::default(),
+                    &arguments,
+                    NetworkPolicy::Deny,
+                    &cgroup,
+                ),
+                Err(CgroupBlockedLaunchError::CallerOwnsNetworkNamespace)
+            ));
+        }
+    }
+
+    #[test]
     fn blocked_launcher_keeps_ownership_of_the_barrier_fd_option() {
         let directory = tempdir().unwrap();
         let cgroup = File::open(directory.path()).unwrap();
