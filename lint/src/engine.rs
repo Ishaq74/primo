@@ -922,6 +922,13 @@ where
                 path.display()
             )));
         }
+        if metadata.permissions().readonly() {
+            cleanup_prepared_fixes(&prepared);
+            return Err(LintError::FixApplication(format!(
+                "refusing to apply an automatic fix to a read-only file: {}",
+                path.display()
+            )));
+        }
 
         let temporary_path = match create_temporary_file(&path, &content, metadata.permissions()) {
             Ok(path) => path,
