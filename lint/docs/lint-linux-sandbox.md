@@ -524,6 +524,18 @@ divergence ou sous-montage inattendu tue le cgroup et empêche la libération.
 Le monitor reçoit aussi `PR_SET_PDEATHSIG`, et `--die-with-parent` lie le
 processus sandbox au monitor.
 
+Un watchdog indépendant est démarré avant le hook qui place le monitor dans
+le cgroup : il reste donc hors du cgroup qu'il doit pouvoir tuer. Il conserve
+un descripteur ouvert de `cgroup.kill` et un socket de contrôle. Le lanceur
+attend son octet de disponibilité avant de démarrer Bubblewrap. À la fin d'une
+exécution dont le nettoyage a été confirmé, il lui envoie l'octet de
+désarmement ; si le broker meurt, ferme le socket ou rencontre une erreur de
+contrôle, le watchdog écrit `1\\n` dans `cgroup.kill`. Le mode interne
+`__sandbox-watchdog` est traité avant l'analyse CLI et vérifie le type de
+filesystem du descripteur, le nom `cgroup.kill` et le type socket du canal.
+Les tests unitaires couvrent le handshake, le désarmement sans kill et le kill
+sur EOF. Le test avec un vrai cgroup délégué reste nécessaire.
+
 Le backend complet n'utilise toutefois pas encore ce chemin depuis
 `ExecutionBroker`. Le contrat de confiance du binaire et la sonde `--version`
 sont intégrés au lanceur, mais il manque encore le test d'intégration avec
