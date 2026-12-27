@@ -4039,7 +4039,6 @@ mod tests {
                 &MountPlan::default(),
                 &missing_userns,
                 NetworkPolicy::Deny,
-
                 ResourceLimits::default(),
                 &cgroup,
             ),
@@ -4057,7 +4056,6 @@ mod tests {
                 &MountPlan::default(),
                 &missing_pidns,
                 NetworkPolicy::Deny,
-
                 ResourceLimits::default(),
                 &cgroup,
             ),
@@ -4078,7 +4076,6 @@ mod tests {
                 &MountPlan::default(),
                 &caller_proc,
                 NetworkPolicy::Deny,
-
                 ResourceLimits::default(),
                 &cgroup,
             ),
@@ -4098,7 +4095,6 @@ mod tests {
                 &MountPlan::default(),
                 &caller_info_fd,
                 NetworkPolicy::Deny,
-
                 ResourceLimits::default(),
                 &cgroup,
             ),
@@ -4119,7 +4115,6 @@ mod tests {
                 &MountPlan::default(),
                 &caller_userns_fd,
                 NetworkPolicy::Deny,
-
                 ResourceLimits::default(),
                 &cgroup,
             ),
@@ -4155,7 +4150,6 @@ mod tests {
                     &MountPlan::default(),
                     &arguments,
                     NetworkPolicy::Deny,
-
                     ResourceLimits::default(),
                     &cgroup,
                 ),
@@ -4183,7 +4177,6 @@ mod tests {
                 &MountPlan::default(),
                 &arguments,
                 NetworkPolicy::Deny,
-
                 ResourceLimits::default(),
                 &cgroup,
             ),
@@ -4221,7 +4214,6 @@ mod tests {
                     &MountPlan::default(),
                     &arguments,
                     NetworkPolicy::Deny,
-
                     ResourceLimits::default(),
                     &cgroup,
                 ),
@@ -4250,7 +4242,6 @@ mod tests {
                     &MountPlan::default(),
                     &arguments,
                     NetworkPolicy::Deny,
-
                     ResourceLimits::default(),
                     &cgroup,
                 ),
@@ -4279,7 +4270,6 @@ mod tests {
                 &MountPlan::default(),
                 &arguments,
                 NetworkPolicy::Deny,
-
                 ResourceLimits::default(),
                 &cgroup,
             ),
