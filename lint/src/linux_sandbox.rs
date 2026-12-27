@@ -831,14 +831,11 @@ pub(crate) fn enable_required_cgroup_controllers(
     }
 
     let mut activated = Vec::new();
-    for controller in REQUIRED_CONTROLLERS {
-        if readiness.enabled_for_children.contains(controller) {
-            continue;
-        }
+    for controller in required_controllers_to_activate(&readiness) {
         if let Err(cause) = write_controller_command(parent, controller, true) {
             return Err(rollback_controller_activations(parent, &activated, cause));
         }
-        activated.push(*controller);
+        activated.push(controller);
     }
 
     let verification = match probe_cgroup_controller_readiness(parent) {
@@ -849,6 +846,16 @@ pub(crate) fn enable_required_cgroup_controllers(
         Err(source) => CgroupControllerActivationError::Readiness(source),
     };
     Err(rollback_controller_activations(parent, &activated, verification))
+}
+
+fn required_controllers_to_activate(
+    readiness: &CgroupControllerReadiness,
+) -> Vec<&'static str> {
+    REQUIRED_CONTROLLERS
+        .iter()
+        .copied()
+        .filter(|controller| !readiness.enabled_for_children.contains(*controller))
+        .collect()
 }
 
 fn release_controller_activations(
@@ -942,7 +949,7 @@ fn write_controller_command(
     let path = PathBuf::from("cgroup.subtree_control");
     let control = std::ffi::CString::new("cgroup.subtree_control")
         .expect("static control name contains no NUL");
-    let operation = if enable { "activating" } else { "rolling back" };
+    let operation = if enable { "activating" } else { "disabling" };
     let command = format!("{}{controller}\n", if enable { "+" } else { "-" });
     // SAFETY: parent is borrowed and the fixed control name is NUL-terminated.
     // O_NOFOLLOW prevents a symlink from redirecting the control-file open.
@@ -4377,6 +4384,19 @@ mod tests {
             parse_cgroup_controller_readiness("domain\n", "not-a-pid\n", "memory pids", ""),
             Err(CgroupControllerReadinessError::InvalidProcessId(_))
         ));
+    }
+
+    #[test]
+    fn controller_lease_tracks_only_controllers_enabled_by_this_call() {
+        let readiness = parse_cgroup_controller_readiness(
+            "domain\\n",
+            "",
+            "memory pids\\n",
+            "memory\\n",
+        )
+        .unwrap();
+
+        assert_eq!(required_controllers_to_activate(&readiness), vec!["pids"]);
     }
 
     #[test]
