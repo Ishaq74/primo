@@ -398,10 +398,13 @@ impl std::error::Error for CgroupChildNameError {}
 
 /// Create and open one child cgroup relative to a retained parent directory.
 ///
-/// This mutates cgroupfs by creating an empty child. The caller must establish
-/// that the parent is a delegated cgroup and must separately handle controller
-/// activation, no-internal-process constraints, limit writes/readback, process
-/// placement, and removal. No process is moved or started here.
+/// This mutates cgroupfs by creating an empty child. The caller must
+/// exclusively control the parent directory, establish that it is a delegated
+/// cgroup, and separately handle controller activation, no-internal-process
+/// constraints, limit writes/readback, process placement, and final removal.
+/// No process is moved or started here. If opening or validating the new child
+/// fails, this function attempts to remove the empty child before returning;
+/// a cleanup failure is included in the returned error.
 pub(crate) fn create_cgroup_child(
     parent: &File,
     name: &CgroupChildName,
@@ -441,14 +444,11 @@ pub(crate) fn create_cgroup_child(
         )
     };
     if descriptor < 0 {
-        let source = io::Error::last_os_error();
-        return Err(CgroupChildCreateError::Io(io::Error::new(
-            source.kind(),
-            format!(
-                "{source}; newly created child {} may remain and requires cleanup",
-                name.0.to_string_lossy()
-            ),
-        )));
+        return Err(rollback_created_cgroup_child(
+            parent,
+            name,
+            io::Error::last_os_error(),
+        ));
     }
 
     // SAFETY: openat returned a new descriptor, transferred exactly once.
@@ -457,26 +457,57 @@ pub(crate) fn create_cgroup_child(
     // SAFETY: fstatfs initializes the structure on success.
     if unsafe { libc::fstatfs(child.as_raw_fd(), child_filesystem.as_mut_ptr()) } != 0 {
         let source = io::Error::last_os_error();
-        return Err(CgroupChildCreateError::Io(io::Error::new(
-            source.kind(),
-            format!(
-                "{source}; newly created child {} may remain and requires cleanup",
-                name.0.to_string_lossy()
-            ),
-        )));
+        drop(child);
+        return Err(rollback_created_cgroup_child(parent, name, source));
     }
     // SAFETY: fstatfs succeeded and initialized the structure.
     let child_filesystem = unsafe { child_filesystem.assume_init() };
     if child_filesystem.f_type as libc::c_long != CGROUP2_SUPER_MAGIC {
-        return Err(CgroupChildCreateError::Io(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "created child {} is not on cgroup v2 and may require cleanup",
-                name.0.to_string_lossy()
+        drop(child);
+        return Err(rollback_created_cgroup_child(
+            parent,
+            name,
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "created child is not on cgroup v2",
             ),
-        )));
+        ));
     }
     Ok(child)
+}
+
+/// Best-effort rollback for a child created by this function.
+///
+/// The caller's exclusive-control requirement prevents another actor from
+/// replacing the name between mkdirat and this removal. AT_REMOVEDIR ensures
+/// that this never recursively removes content or removes a non-directory.
+/// ENOENT means the entry has already disappeared, so there is nothing left
+/// for this function to clean up.
+fn rollback_created_cgroup_child(
+    parent: &File,
+    name: &CgroupChildName,
+    operation: io::Error,
+) -> CgroupChildCreateError {
+    // SAFETY: parent is borrowed and name is one validated component.
+    let removed = unsafe {
+        libc::unlinkat(parent.as_raw_fd(), name.0.as_ptr(), libc::AT_REMOVEDIR)
+    };
+    if removed == 0 {
+        return CgroupChildCreateError::Io(operation);
+    }
+
+    let cleanup = io::Error::last_os_error();
+    if cleanup.kind() == io::ErrorKind::NotFound {
+        return CgroupChildCreateError::Io(operation);
+    }
+
+    CgroupChildCreateError::Io(io::Error::new(
+        operation.kind(),
+        format!(
+            "{operation}; rollback of newly created child {} also failed: {cleanup}",
+            name.0.to_string_lossy()
+        ),
+    ))
 }
 
 
@@ -3877,6 +3908,50 @@ mod tests {
         }
         assert!(CgroupChildName::new("primo-123_child.v1").is_ok());
         assert!(CgroupChildName::new(&"a".repeat(256)).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn failed_child_creation_rollback_removes_empty_child() {
+        let parent = tempdir().unwrap();
+        let parent_handle = File::open(parent.path()).unwrap();
+        let child_path = parent.path().join("sandbox-test");
+        fs::create_dir(&child_path).unwrap();
+        let name = CgroupChildName::new("sandbox-test").unwrap();
+
+        let error = rollback_created_cgroup_child(
+            &parent_handle,
+            &name,
+            io::Error::new(io::ErrorKind::InvalidData, "simulated validation failure"),
+        );
+
+        assert!(matches!(error, CgroupChildCreateError::Io(_)));
+        assert!(!child_path.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn failed_child_creation_rollback_reports_non_empty_child() {
+        let parent = tempdir().unwrap();
+        let parent_handle = File::open(parent.path()).unwrap();
+        let child_path = parent.path().join("sandbox-test");
+        fs::create_dir(&child_path).unwrap();
+        fs::write(child_path.join("unexpected"), "keep").unwrap();
+        let name = CgroupChildName::new("sandbox-test").unwrap();
+
+        let error = rollback_created_cgroup_child(
+            &parent_handle,
+            &name,
+            io::Error::new(io::ErrorKind::InvalidData, "simulated validation failure"),
+        );
+
+        let CgroupChildCreateError::Io(error) = error else {
+            panic!("rollback must preserve the primary I/O error");
+        };
+        let message = error.to_string();
+        assert!(message.contains("simulated validation failure"));
+        assert!(message.contains("rollback"));
+        assert!(child_path.join("unexpected").is_file());
     }
 
     #[cfg(target_os = "linux")]
