@@ -5,7 +5,10 @@
 //! limits. Those properties require a separate guarded setup and read-back
 //! phase before any untrusted process is allowed to execute.
 
-use crate::linux_sandbox_plan::{MountAccess, MountPlan};
+use crate::{
+    linux_sandbox_plan::{MountAccess, MountPlan},
+    workspace::Workspace,
+};
 use std::{
     collections::BTreeSet,
     fs,
@@ -2580,6 +2583,38 @@ fn verify_mountinfo_layout(
     Ok(())
 }
 
+fn open_child_mount_target(
+    child_pid: u32,
+    destination: &Path,
+) -> Result<File, CgroupBlockedLaunchError> {
+    let relative_destination = destination
+        .strip_prefix("/")
+        .map_err(|_| CgroupBlockedLaunchError::MountDestinationMissing(
+            destination.to_path_buf(),
+        ))?;
+    let root_path = PathBuf::from(format!("/proc/{child_pid}/root"));
+    let mut current = File::open(&root_path).map_err(|source| {
+        CgroupBlockedLaunchError::MountTargetUnavailable {
+            destination: destination.to_path_buf(),
+            source,
+        }
+    })?;
+    for component in relative_destination.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(CgroupBlockedLaunchError::MountDestinationMissing(
+                destination.to_path_buf(),
+            ));
+        };
+        current = Workspace::open_unix_child(&current, name, true).map_err(|source| {
+            CgroupBlockedLaunchError::MountTargetUnavailable {
+                destination: destination.to_path_buf(),
+                source,
+            }
+        })?;
+    }
+    Ok(current)
+}
+
 fn verify_child_mount_plan(
     child_pid: u32,
     mount_plan: &MountPlan,
@@ -2597,19 +2632,12 @@ fn verify_child_mount_plan(
 
     for mount in mount_plan.mounts() {
         let destination = mount.destination();
-        let relative_destination = destination
-            .strip_prefix("/")
-            .map_err(|_| CgroupBlockedLaunchError::MountDestinationMissing(
-                destination.to_path_buf(),
-            ))?;
-        let target_path = PathBuf::from(format!("/proc/{child_pid}/root"))
-            .join(relative_destination);
-        let target_metadata =
-            fs::metadata(&target_path).map_err(|source| {
-                CgroupBlockedLaunchError::MountTargetUnavailable {
-                    destination: destination.to_path_buf(),
-                    source,
-                }
+        let target_handle = open_child_mount_target(child_pid, destination)?;
+        let target_metadata = target_handle
+            .metadata()
+            .map_err(|source| CgroupBlockedLaunchError::MountTargetUnavailable {
+                destination: destination.to_path_buf(),
+                source,
             })?;
         let source_metadata = mount
             .source_handle()
