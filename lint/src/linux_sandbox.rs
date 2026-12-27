@@ -1167,7 +1167,7 @@ pub(crate) fn spawn_blocked_bubblewrap(
     }) {
         return Err(CgroupBlockedLaunchError::CallerOwnsBindFd);
     }
-    const UNPLANNED_MOUNT_OPTIONS: [&str; 13] = [
+    const UNPLANNED_MOUNT_OPTIONS: [&str; 12] = [
         "--bind",
         "--ro-bind",
         "--dev-bind",
@@ -1180,8 +1180,13 @@ pub(crate) fn spawn_blocked_bubblewrap(
         "--ro-bind-data",
         "--file",
         "--file-data",
-        "--args",
     ];
+    if bubblewrap_options.iter().any(|argument| {
+        argument == std::ffi::OsStr::new("--args")
+            || argument.to_string_lossy().starts_with("--args=")
+    }) {
+        return Err(CgroupBlockedLaunchError::CallerOwnsArgs);
+    }
     if bubblewrap_options.iter().any(|argument| {
         UNPLANNED_MOUNT_OPTIONS.iter().any(|option| {
             argument == std::ffi::OsStr::new(option)
@@ -1673,6 +1678,7 @@ pub(crate) enum CgroupBlockedLaunchError {
     CallerOwnsBlockFd,
     CallerOwnsBindFd,
     CallerOwnsMounts,
+    CallerOwnsArgs,
     MountInfoProbe(CgroupProbeError),
     BarrierProbe(CgroupProbeError),
     BarrierTimeout,
@@ -1736,6 +1742,7 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
             Self::CallerOwnsBlockFd => formatter.write_str("caller must not supply --block-fd; the launcher owns it"),
             Self::CallerOwnsBindFd => formatter.write_str("bind-fd options must be generated from the pinned mount plan"),
             Self::CallerOwnsMounts => formatter.write_str("host source mounts must be generated from the pinned mount plan"),
+            Self::CallerOwnsArgs => formatter.write_str("caller must not supply --args; the launcher owns the bootstrap input descriptors"),
             Self::MountInfoProbe(source) => write!(formatter, "checking source mount topology: {source}"),
             Self::BarrierProbe(source) => write!(formatter, "checking Bubblewrap barrier state: {source}"),
             Self::BarrierTimeout => formatter.write_str("Bubblewrap did not reach its post-setup block-fd read before timeout"),
