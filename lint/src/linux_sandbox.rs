@@ -547,7 +547,6 @@ mod tests {
             "/sys/fs/cgroup/my group"
         );
     }
-    #[test]
     #[cfg(target_os = "linux")]
     #[test]
     fn refuses_non_cgroup_filesystems_and_symlink_components() {
@@ -588,6 +587,7 @@ mod tests {
         ));
     }
 
+    #[test]
     fn cgroup_limit_plan_uses_policy_memory_and_process_limits() {
         let limits = crate::security::ResourceLimits {
             wall_time_seconds: 31,
