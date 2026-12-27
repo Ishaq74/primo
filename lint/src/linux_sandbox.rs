@@ -1587,22 +1587,59 @@ fn cleanup_bootstrap_failure(
     watchdog: &mut CgroupWatchdog,
     primary: CgroupBlockedLaunchError,
 ) -> CgroupBlockedLaunchError {
-    let cleanup =
-        kill_cgroup_processes_and_wait(cgroup_directory, Duration::from_secs(5));
-    if cleanup.is_err() {
-        let _ = child.kill();
-    }
-    let wait = child.wait().map_err(|source| CgroupKillError::Io {
-        path: PathBuf::from("waitpid"),
-        source,
-    });
-    match (cleanup, wait) {
-        (Ok(()), Ok(_)) => match watchdog.disarm() {
-            Ok(()) => primary,
-            Err(error) => error,
-        },
-        (Err(error), _) | (Ok(()), Err(error)) => {
-            CgroupBlockedLaunchError::TeardownUnavailable(error)
+    match kill_cgroup_processes_and_wait(cgroup_directory, Duration::from_secs(5)) {
+        Ok(()) => {
+            let wait = child.wait().map_err(|source| CgroupKillError::Io {
+                path: PathBuf::from("waitpid"),
+                source,
+            });
+            match wait {
+                Ok(_) => match watchdog.disarm() {
+                    Ok(()) => primary,
+                    Err(error) => error,
+                },
+                Err(error) => CgroupBlockedLaunchError::TeardownUnavailable(error),
+            }
+        }
+        Err(cleanup_error) => {
+            // A failed subtree kill must not turn bootstrap cleanup into an
+            // unbounded wait. Try the direct child as a last resort, but only
+            // wait for a bounded interval and preserve every failure.
+            let direct_kill_error = child.kill().err();
+            let reap_deadline = Instant::now() + Duration::from_secs(5);
+            let mut reap_error = None;
+            let mut reaped = false;
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => {
+                        reaped = true;
+                        break;
+                    }
+                    Ok(None) if Instant::now() < reap_deadline => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Ok(None) => break,
+                    Err(source) => {
+                        reap_error = Some(source);
+                        break;
+                    }
+                }
+            }
+
+            let mut message = cleanup_error.to_string();
+            if let Some(source) = direct_kill_error {
+                message.push_str(&format!("; direct Bubblewrap kill failed: {source}"));
+            }
+            if let Some(source) = reap_error {
+                message.push_str(&format!("; direct Bubblewrap wait failed: {source}"));
+            } else if !reaped {
+                message.push_str("; direct Bubblewrap exit was not confirmed within 5 seconds");
+            }
+
+            CgroupBlockedLaunchError::TeardownUnavailable(CgroupKillError::Io {
+                path: PathBuf::from("cgroup teardown / waitpid"),
+                source: io::Error::new(io::ErrorKind::Other, message),
+            })
         }
     }
 }
