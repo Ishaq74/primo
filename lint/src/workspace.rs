@@ -696,8 +696,12 @@ impl Workspace {
             temporary.sync_all()
         })();
         if let Err(error) = stage_result {
-            let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
-            return Err(error);
+            return Err(cleanup_temporary_after_error(
+                &directory,
+                &temporary_name,
+                &temporary,
+                error,
+            ));
         }
 
         // Re-open by the pinned parent handle immediately before replacement.
@@ -706,46 +710,70 @@ impl Workspace {
         let latest = match Self::open_unix_child(&directory, file_name, false) {
             Ok(file) => file,
             Err(error) => {
-                let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
-                return Err(error);
+                return Err(cleanup_temporary_after_error(
+                    &directory,
+                    &temporary_name,
+                    &temporary,
+                    error,
+                ));
             }
         };
         let latest_metadata = match latest.metadata() {
             Ok(metadata) => metadata,
             Err(error) => {
-                let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
-                return Err(error);
+                return Err(cleanup_temporary_after_error(
+                    &directory,
+                    &temporary_name,
+                    &temporary,
+                    error,
+                ));
             }
         };
         if !latest_metadata.is_file()
             || FileIdentity::from_metadata(&latest_metadata) != original_identity
         {
-            let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "source was replaced during fix preparation",
+            return Err(cleanup_temporary_after_error(
+                &directory,
+                &temporary_name,
+                &temporary,
+                io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "source was replaced during fix preparation",
+                ),
             ));
         }
         let latest_content = match read_open_file(latest) {
             Ok(content) => content,
             Err(error) => {
-                let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
-                return Err(error);
+                return Err(cleanup_temporary_after_error(
+                    &directory,
+                    &temporary_name,
+                    &temporary,
+                    error,
+                ));
             }
         };
         if latest_content != expected_content {
-            let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "source was replaced or edited during fix preparation",
+            return Err(cleanup_temporary_after_error(
+                &directory,
+                &temporary_name,
+                &temporary,
+                io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "source was replaced or edited during fix preparation",
+                ),
             ));
         }
 
         let replacement_metadata = match temporary.metadata() {
             Ok(metadata) => metadata,
             Err(error) => {
-                let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
-                return Err(error);
+                return Err(cleanup_temporary_after_error(
+                    &directory,
+                    &temporary_name,
+                    &temporary,
+                    error,
+                ));
             }
         };
         let replacement_identity = FileIdentity::from_metadata(&replacement_metadata);
@@ -756,38 +784,58 @@ impl Workspace {
         ) {
             Ok(file) => file,
             Err(error) => {
-                let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
-                return Err(error);
+                return Err(cleanup_temporary_after_error(
+                    &directory,
+                    &temporary_name,
+                    &temporary,
+                    error,
+                ));
             }
         };
         let named_temporary_metadata = match named_temporary.metadata() {
             Ok(metadata) => metadata,
             Err(error) => {
-                let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
-                return Err(error);
+                return Err(cleanup_temporary_after_error(
+                    &directory,
+                    &temporary_name,
+                    &temporary,
+                    error,
+                ));
             }
         };
         if !named_temporary_metadata.is_file()
             || FileIdentity::from_metadata(&named_temporary_metadata) != replacement_identity
         {
-            let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "temporary fix file was replaced before installation",
+            return Err(cleanup_temporary_after_error(
+                &directory,
+                &temporary_name,
+                &temporary,
+                io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "temporary fix file was replaced before installation",
+                ),
             ));
         }
         let named_temporary_content = match read_open_file(named_temporary) {
             Ok(content) => content,
             Err(error) => {
-                let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
-                return Err(error);
+                return Err(cleanup_temporary_after_error(
+                    &directory,
+                    &temporary_name,
+                    &temporary,
+                    error,
+                ));
             }
         };
         if named_temporary_content != replacement {
-            let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "temporary fix file changed before installation",
+            return Err(cleanup_temporary_after_error(
+                &directory,
+                &temporary_name,
+                &temporary,
+                io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "temporary fix file changed before installation",
+                ),
             ));
         }
 
@@ -804,8 +852,12 @@ impl Workspace {
         };
         if rename_result < 0 {
             let error = io::Error::last_os_error();
-            let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
-            return Err(error);
+            return Err(cleanup_temporary_after_error(
+                &directory,
+                &temporary_name,
+                &temporary,
+                error,
+            ));
         }
 
         let installed = Self::open_unix_child(&directory, file_name, false)?;
@@ -953,6 +1005,25 @@ fn read_open_file(mut file: File) -> io::Result<String> {
 }
 
 #[cfg(unix)]
+fn cleanup_temporary_after_error(
+    directory: &File,
+    name: &std::ffi::CStr,
+    opened_file: &File,
+    primary_error: io::Error,
+) -> io::Error {
+    match unlinkat_if_same_file(directory, name, opened_file) {
+        Ok(()) => primary_error,
+        Err(cleanup_error) => io::Error::new(
+            primary_error.kind(),
+            format!(
+                "{primary_error}; temporary entry {} was not safely removed: {cleanup_error}",
+                name.to_string_lossy()
+            ),
+        ),
+    }
+}
+
+#[cfg(unix)]
 fn unlinkat_if_same_file(
     directory: &File,
     name: &std::ffi::CStr,
@@ -961,13 +1032,20 @@ fn unlinkat_if_same_file(
     use std::{os::fd::AsRawFd, os::unix::ffi::OsStrExt};
 
     let expected = FileIdentity::from_metadata(&opened_file.metadata()?);
-    let named_file = Workspace::open_unix_child(
+    let named_file = match Workspace::open_unix_child(
         directory,
         std::ffi::OsStr::from_bytes(name.to_bytes()),
         false,
-    )?;
+    ) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
     if FileIdentity::from_metadata(&named_file.metadata()?) != expected {
-        return Ok(());
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "temporary entry identity changed; refusing to unlink it",
+        ));
     }
 
     // SAFETY: the name was just opened without following symlinks and matched
@@ -975,7 +1053,12 @@ fn unlinkat_if_same_file(
     // directory entry and never follows a link.
     let result = unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) };
     if result < 0 {
-        Err(io::Error::last_os_error())
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::NotFound {
+            Ok(())
+        } else {
+            Err(error)
+        }
     } else {
         Ok(())
     }
