@@ -863,6 +863,14 @@ pub(crate) fn supervise_blocked_bubblewrap(
             let cleanup = terminate_blocked_cgroup(child, cgroup_directory);
             if cleanup.is_err() {
                 stop_readers.store(true, Ordering::Release);
+            } else {
+                let drain_deadline = Instant::now() + Duration::from_secs(1);
+                while !stdout_reader.is_finished() && Instant::now() < drain_deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                if !stdout_reader.is_finished() {
+                    stop_readers.store(true, Ordering::Release);
+                }
             }
             let _ = stdout_reader.join();
             cleanup?;
