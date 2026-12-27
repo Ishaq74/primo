@@ -905,15 +905,17 @@ fn join_bubblewrap_readers(
 ) -> Result<(Vec<u8>, bool, Vec<u8>, bool), crate::execution::ExecutionError> {
     use crate::execution::ExecutionError;
 
-    let (stdout, stdout_truncated) = stdout_reader
-        .join()
+    // Join both readers before propagating either error so no reader is
+    // accidentally detached after the other stream reports a failure.
+    let stdout_result = stdout_reader.join();
+    let stderr_result = stderr_reader.join();
+    let (stdout, stdout_truncated) = stdout_result
         .map_err(|_| ExecutionError::ReaderPanicked { stream: "Bubblewrap stdout" })?
         .map_err(|error| ExecutionError::Io {
             stage: "reading Bubblewrap stdout",
             message: error.to_string(),
         })?;
-    let (stderr, stderr_truncated) = stderr_reader
-        .join()
+    let (stderr, stderr_truncated) = stderr_result
         .map_err(|_| ExecutionError::ReaderPanicked { stream: "Bubblewrap stderr" })?
         .map_err(|error| ExecutionError::Io {
             stage: "reading Bubblewrap stderr",
