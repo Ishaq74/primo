@@ -800,15 +800,21 @@ pub(crate) fn supervise_blocked_bubblewrap(
         return Err(ExecutionError::InvalidDecision);
     }
 
-    let stdout = child.stdout.take().ok_or_else(|| ExecutionError::Io {
-        stage: "starting Bubblewrap stdout reader",
-        message: "stdout pipe was not created".to_owned(),
-    })?;
+    let stdout = match child.stdout.take() {
+        Some(stdout) => stdout,
+        None => {
+            terminate_blocked_cgroup(child, cgroup_directory)?;
+            return Err(ExecutionError::Io {
+                stage: "starting Bubblewrap stdout reader",
+                message: "stdout pipe was not created".to_owned(),
+            });
+        }
+    };
     let stderr = match child.stderr.take() {
         Some(stderr) => stderr,
         None => {
-            let _ = child.kill();
-            let _ = child.wait();
+            drop(stdout);
+            terminate_blocked_cgroup(child, cgroup_directory)?;
             return Err(ExecutionError::Io {
                 stage: "starting Bubblewrap stderr reader",
                 message: "stderr pipe was not created".to_owned(),
