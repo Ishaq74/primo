@@ -2989,6 +2989,27 @@ mod tests {
     }
 
     #[test]
+    fn cgroup_placement_pre_exec_runs_before_the_executable() {
+        let directory = tempdir().unwrap();
+        let control_path = directory.path().join("cgroup.procs");
+        fs::write(&control_path, "").unwrap();
+        let cgroup = File::open(directory.path()).unwrap();
+
+        let mut command = Command::new("/bin/sh");
+        command.arg("-c").arg("exit 0");
+        let writer = configure_child_cgroup_placement(&mut command, &cgroup).unwrap();
+        let mut child = command.spawn().unwrap();
+        let child_pid = child.id();
+        drop(writer);
+        assert!(child.wait().unwrap().success());
+
+        assert_eq!(
+            fs::read_to_string(control_path).unwrap(),
+            format!("{child_pid}\n")
+        );
+    }
+
+    #[test]
     fn pre_exec_cgroup_writer_emits_the_current_process_id() {
         use std::{io::Read, os::fd::AsRawFd};
 
