@@ -112,6 +112,17 @@ aggregate disk is a bounded tmpfs/filesystem duty. The current
 `ResourceLimits` type has no CPU quota, so the backend must not claim CPU
 throttling or invent a fixed quota.
 
+Read-back now requires an already-open cgroup directory descriptor. Each
+control file is opened relative to that descriptor with `openat`,
+`O_CLOEXEC`, and `O_NOFOLLOW`; a symlink substituted for
+`memory.max` or `pids.max` is rejected. This anchors control-file lookup
+to the retained directory object rather than resolving the directory path
+again for every read. It does not solve secure acquisition of the directory
+descriptor: the future cgroup manager must obtain that handle without
+following attacker-controlled path components, retain ownership through
+setup/verification/teardown, and never treat a path-only lookup as proof of
+cgroup identity.
+
 This probe is deliberately read-only. It does **not** test whether the process
 can create a child cgroup, write controller settings, or enforce a limit; file
 existence and controller visibility are not evidence of delegation. In
