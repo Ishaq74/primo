@@ -364,11 +364,10 @@ fn load_config(request: &LintRequest, workspace: &Workspace) -> Result<FileConfi
         })?;
         Some((path, content))
     } else {
-        let root = if request.target.is_dir() {
-            request.target.as_path()
-        } else {
-            request.target.parent().unwrap_or_else(|| Path::new("."))
-        };
+        // The workspace was already selected and pinned by LintEngine::run.
+        // Reclassifying the original target here would reintroduce a path-based
+        // is_dir check and could disagree with the workspace used for analysis.
+        let root = workspace.root_path();
         let mut selected = None;
         for path in root
             .ancestors()
