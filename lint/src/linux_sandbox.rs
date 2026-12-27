@@ -2440,7 +2440,7 @@ mod tests {
         assert_eq!(clear_result, 0);
 
         assert!(matches!(
-            validate_inherited_directories(std::slice::from_ref(&handle)),
+            validate_inherited_directories(&[&handle]),
             Err(CgroupBlockedLaunchError::InheritedDescriptorNotCloseOnExec(_))
         ));
 
