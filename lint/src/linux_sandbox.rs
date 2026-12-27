@@ -4283,8 +4283,18 @@ mod tests {
         let cgroup = tempfile::tempdir().unwrap();
         let cancellation = crate::execution::CancellationToken::new();
 
+        let mut watchdog_process = Command::new("/bin/true").spawn().unwrap();
+        assert!(watchdog_process.wait().unwrap().success());
+        let blocked = BlockedBubblewrap {
+            child,
+            watchdog: CgroupWatchdog {
+                process: watchdog_process,
+                disarm_writer: None,
+            },
+        };
+
         assert!(supervise_blocked_bubblewrap(
-            &mut child,
+            blocked,
             &File::open(cgroup.path()).unwrap(),
             Duration::ZERO,
             1024,
