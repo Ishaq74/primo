@@ -1195,9 +1195,15 @@ mod tests {
         let parent = File::open(directory.path()).unwrap();
         let name = CString::new(".primo-fix-temp").unwrap();
 
-        let error = unlinkat_if_same_file(&parent, &name, &opened).unwrap_err();
+        let error = cleanup_temporary_after_error(
+            &parent,
+            &name,
+            &opened,
+            io::Error::new(io::ErrorKind::Other, "primary failure"),
+        );
 
-        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert!(error.to_string().contains(".primo-fix-temp"));
         assert_eq!(fs::read_to_string(path).unwrap(), "concurrent replacement");
         assert_eq!(fs::read_to_string(moved).unwrap(), "original temporary");
     }
