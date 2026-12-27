@@ -170,8 +170,8 @@ impl MountPlan {
                 .source_handle
                 .metadata()
                 .map_err(|error| MountPlanError::SourceUnavailable(error.to_string()))?;
-            if source_metadata.dev() == existing_metadata.dev()
-                && source_metadata.ino() == existing_metadata.ino()
+            if (source_metadata.dev() == existing_metadata.dev()
+                && source_metadata.ino() == existing_metadata.ino())
                 || source == existing.source
                 || source.starts_with(&existing.source)
                 || existing.source.starts_with(&source)
