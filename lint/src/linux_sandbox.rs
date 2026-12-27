@@ -955,13 +955,22 @@ pub(crate) fn spawn_blocked_bubblewrap(
     if !executable.is_absolute() {
         return Err(CgroupBlockedLaunchError::ExecutableMustBeAbsolute);
     }
-    if arguments.iter().any(|argument| {
+    let separator = arguments
+        .iter()
+        .position(|argument| argument == std::ffi::OsStr::new("--"))
+        .ok_or(CgroupBlockedLaunchError::MissingCommandSeparator)?;
+    if separator + 1 == arguments.len() {
+        return Err(CgroupBlockedLaunchError::MissingCommand);
+    }
+    let bubblewrap_options = &arguments[..separator];
+
+    if bubblewrap_options.iter().any(|argument| {
         argument == std::ffi::OsStr::new("--block-fd")
             || argument.to_string_lossy().starts_with("--block-fd=")
     }) {
         return Err(CgroupBlockedLaunchError::CallerOwnsBlockFd);
     }
-    if arguments.iter().any(|argument| {
+    if bubblewrap_options.iter().any(|argument| {
         argument == std::ffi::OsStr::new("--bind-fd")
             || argument.to_string_lossy().starts_with("--bind-fd=")
             || argument == std::ffi::OsStr::new("--ro-bind-fd")
@@ -983,7 +992,7 @@ pub(crate) fn spawn_blocked_bubblewrap(
         "--file",
         "--file-data",
     ];
-    if arguments.iter().any(|argument| {
+    if bubblewrap_options.iter().any(|argument| {
         UNPLANNED_MOUNT_OPTIONS.iter().any(|option| {
             argument == std::ffi::OsStr::new(option)
                 || argument
@@ -1001,8 +1010,8 @@ pub(crate) fn spawn_blocked_bubblewrap(
     require_cgroup_kill_control(cgroup_directory)
         .map_err(CgroupBlockedLaunchError::TeardownUnavailable)?;
 
-    // Put the option before every caller argument: Bubblewrap also accepts
-    // command arguments without an explicit "--" separator.
+    // The explicit separator keeps payload arguments distinct from options
+    // controlled by the sandbox launcher.
     let mut command = Command::new(executable);
     command
         .arg("--block-fd")
@@ -1360,6 +1369,8 @@ fn join_bubblewrap_readers(
 #[derive(Debug)]
 pub(crate) enum CgroupBlockedLaunchError {
     ExecutableMustBeAbsolute,
+    MissingCommandSeparator,
+    MissingCommand,
     CallerOwnsBlockFd,
     CallerOwnsBindFd,
     CallerOwnsMounts,
@@ -1377,6 +1388,8 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::ExecutableMustBeAbsolute => formatter.write_str("Bubblewrap executable path must be absolute"),
+            Self::MissingCommandSeparator => formatter.write_str("Bubblewrap arguments must contain an explicit -- command separator"),
+            Self::MissingCommand => formatter.write_str("Bubblewrap command is missing after the -- separator"),
             Self::CallerOwnsBlockFd => formatter.write_str("caller must not supply --block-fd; the launcher owns it"),
             Self::CallerOwnsBindFd => formatter.write_str("bind-fd options must be generated from the pinned mount plan"),
             Self::CallerOwnsMounts => formatter.write_str("host source mounts must be generated from the pinned mount plan"),
