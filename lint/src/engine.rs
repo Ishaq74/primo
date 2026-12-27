@@ -853,6 +853,53 @@ mod fix_transaction_tests {
     use super::*;
     use std::fs;
 
+    #[cfg(unix)]
+    #[test]
+    fn fix_source_read_refuses_a_symlink_replacement() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let path = root.path().join("README.md");
+        let outside_path = outside.path().join("secret.md");
+        fs::write(&path, "original").unwrap();
+        fs::write(&outside_path, "original").unwrap();
+        let workspace = Workspace::open(root.path()).unwrap();
+
+        fs::remove_file(&path).unwrap();
+        symlink(&outside_path, &path).unwrap();
+
+        let diagnostic = Diagnostic {
+            analyzer: "markdown".to_owned(),
+            rule_id: "MD001".to_owned(),
+            kind: crate::model::FindingKind::Convention,
+            severity: crate::model::Severity::Warning,
+            message: "test fix".to_owned(),
+            path: Some(path.clone()),
+            line: Some(1),
+            column: Some(1),
+            help: None,
+            fix: Some(crate::model::Fix {
+                title: "test".to_owned(),
+                safety: FixSafety::SafeAutomatic,
+                path,
+                source_fingerprint: source_fingerprint("original"),
+                edits: vec![TextEdit {
+                    start: 0,
+                    end: 8,
+                    expected: "original".to_owned(),
+                    replacement: "changed".to_owned(),
+                }],
+            }),
+        };
+
+        assert!(matches!(
+            apply_safe_fixes(&[diagnostic], &workspace),
+            Err(LintError::FixApplication(_))
+        ));
+        assert_eq!(fs::read_to_string(outside_path).unwrap(), "original");
+    }
+
     #[test]
     fn rollback_restores_original_file_after_replacement_installation() {
         let directory = tempfile::tempdir().unwrap();
