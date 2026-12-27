@@ -791,6 +791,28 @@ mod tests {
 }
 
 #[cfg(all(test, unix))]
+mod hard_link_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn hard_link_inside_workspace_is_read_as_the_same_inode() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_file = outside.path().join("outside.rs");
+        let workspace_link = root.path().join("linked.rs");
+        fs::write(&outside_file, "shared inode contents").unwrap();
+        fs::hard_link(&outside_file, &workspace_link).unwrap();
+
+        let workspace = Workspace::open(root.path()).unwrap();
+        assert_eq!(
+            workspace.read_to_string(Path::new("linked.rs")).unwrap(),
+            "shared inode contents"
+        );
+    }
+}
+
+#[cfg(all(test, unix))]
 mod entry_metadata_tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink};
