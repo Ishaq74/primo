@@ -530,7 +530,7 @@ un descripteur ouvert de `cgroup.kill` et un socket de contrôle. Le lanceur
 attend son octet de disponibilité avant de démarrer Bubblewrap. À la fin d'une
 exécution dont le nettoyage a été confirmé, il lui envoie l'octet de
 désarmement ; si le broker meurt, ferme le socket ou rencontre une erreur de
-contrôle, le watchdog écrit `1\\n` dans `cgroup.kill`. Le mode interne
+contrôle, le watchdog écrit `1\n` dans `cgroup.kill`. Le mode interne
 `__sandbox-watchdog` est traité avant l'analyse CLI et vérifie le type de
 filesystem du descripteur, le nom `cgroup.kill` et le type socket du canal.
 Les tests unitaires couvrent le handshake, le désarmement sans kill et le kill
