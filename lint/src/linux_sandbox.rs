@@ -195,13 +195,26 @@ pub(crate) fn open_cgroup_directory(
         return Err(CgroupDirectoryOpenError::Io(io::Error::last_os_error()));
     }
     // SAFETY: openat2 returned a new descriptor and ownership is transferred once.
-    Ok(unsafe { File::from_raw_fd(descriptor) })
+    let directory = unsafe { File::from_raw_fd(descriptor) };
+    let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: fstatfs initializes the provided structure on success.
+    if unsafe { libc::fstatfs(directory.as_raw_fd(), filesystem.as_mut_ptr()) } != 0 {
+        return Err(CgroupDirectoryOpenError::Io(io::Error::last_os_error()));
+    }
+    // SAFETY: fstatfs succeeded and initialized the structure.
+    let filesystem = unsafe { filesystem.assume_init() };
+    const CGROUP2_SUPER_MAGIC: libc::c_long = 0x6367_7270;
+    if filesystem.f_type as libc::c_long != CGROUP2_SUPER_MAGIC {
+        return Err(CgroupDirectoryOpenError::NotCgroup2);
+    }
+    Ok(directory)
 }
 
 #[derive(Debug)]
 pub(crate) enum CgroupDirectoryOpenError {
     InvalidPath,
     OutsideMount,
+    NotCgroup2,
     Io(io::Error),
 }
 
@@ -210,6 +223,7 @@ impl std::fmt::Display for CgroupDirectoryOpenError {
         match self {
             Self::InvalidPath => formatter.write_str("cgroup directory path is not normalized"),
             Self::OutsideMount => formatter.write_str("cgroup directory is outside its mount"),
+            Self::NotCgroup2 => formatter.write_str("opened directory is not on cgroup v2"),
             Self::Io(source) => write!(formatter, "opening cgroup directory: {source}"),
         }
     }
@@ -543,8 +557,10 @@ mod tests {
         let child = mount.join("user.slice/session-1");
         fs::create_dir_all(&child).unwrap();
         let root_handle = File::open(root.path()).unwrap();
-        let opened = open_cgroup_directory(&root_handle, &mount, &child).unwrap();
-        assert!(opened.metadata().unwrap().is_dir());
+        assert!(matches!(
+            open_cgroup_directory(&root_handle, &mount, &child),
+            Err(CgroupDirectoryOpenError::NotCgroup2)
+        ));
 
         let outside = tempdir().unwrap();
         let link = root.path().join("redirect");
