@@ -860,6 +860,18 @@ fn required_controllers_to_activate(
         .collect()
 }
 
+fn controllers_to_release(
+    activated: &[&'static str],
+    enabled_for_children: &BTreeSet<String>,
+) -> Vec<&'static str> {
+    activated
+        .iter()
+        .rev()
+        .copied()
+        .filter(|controller| enabled_for_children.contains(*controller))
+        .collect()
+}
+
 fn release_controller_activations(
     parent: &File,
     activated: &[&'static str],
@@ -876,11 +888,9 @@ fn release_controller_activations(
         })?;
 
     let mut failures = Vec::new();
-    for controller in activated.iter().rev() {
-        if before.enabled_for_children.contains(*controller) {
-            if let Err(error) = write_controller_command(parent, *controller, false) {
-                failures.push(error);
-            }
+    for controller in controllers_to_release(activated, &before.enabled_for_children) {
+        if let Err(error) = write_controller_command(parent, controller, false) {
+            failures.push(error);
         }
     }
 
@@ -4399,6 +4409,20 @@ mod tests {
         .unwrap();
 
         assert_eq!(required_controllers_to_activate(&readiness), vec!["pids"]);
+    }
+
+    #[test]
+    fn controller_lease_releases_only_owned_controllers_in_reverse_order() {
+        let enabled = BTreeSet::from([
+            "cpu".to_owned(),
+            "memory".to_owned(),
+            "pids".to_owned(),
+        ]);
+
+        assert_eq!(
+            controllers_to_release(&["memory", "pids"], &enabled),
+            vec!["pids", "memory"],
+        );
     }
 
     #[test]
