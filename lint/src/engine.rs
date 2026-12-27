@@ -1283,6 +1283,44 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn config_discovery_uses_actual_ancestors_after_symlinked_parent() {
+        use std::os::unix::fs::symlink;
+
+        let actual_parent = tempfile::tempdir().unwrap();
+        let actual_root = actual_parent.path().join("nested");
+        let project = actual_root.join("project");
+        fs::create_dir_all(&project).unwrap();
+
+        let input_parent = tempfile::tempdir().unwrap();
+        let alias = input_parent.path().join("alias");
+        symlink(&actual_root, &alias).unwrap();
+
+        let actual_config_dir = actual_parent.path().join(".primo");
+        fs::create_dir_all(&actual_config_dir).unwrap();
+        fs::write(
+            actual_config_dir.join("lint.toml"),
+            "[markdown]\nenabled = false\n",
+        )
+        .unwrap();
+
+        let decoy_config_dir = input_parent.path().join(".primo");
+        fs::create_dir_all(&decoy_config_dir).unwrap();
+        fs::write(
+            decoy_config_dir.join("lint.toml"),
+            "[markdown]\nenabled = true\n",
+        )
+        .unwrap();
+
+        let target = alias.join("project");
+        let workspace = Workspace::open(&target).unwrap();
+        let request = LintRequest::new(&target);
+        let config = load_config(&request, &workspace).unwrap();
+
+        assert!(!config.markdown.enabled);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn lint_target_symlinks_are_rejected_without_following_them() {
         use std::os::unix::fs::symlink;
 
