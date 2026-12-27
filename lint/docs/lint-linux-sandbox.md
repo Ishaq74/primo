@@ -380,11 +380,16 @@ Références amont :
 - https://github.com/containers/bubblewrap/blob/main/bubblewrap.c (analyse des options et vérification après montage) ;
 - https://github.com/containers/bubblewrap/issues/755 (discussion amont sur les limites du montage par FD).
 
-Le parseur `BubblewrapVersion` accepte la version stable `major.minor.patch`
-extraite de la sortie `--version` et `require_fd_mount_support` refuse toute
-version antérieure à 0.12.0. Les versions préliminaires et les sorties mal
-formées sont rejetées. Le lancement effectif de cette sonde et la vérification
-de confiance du binaire ne sont pas encore reliés au backend.
+Le lanceur épingle aussi le binaire Bubblewrap : il canonicalise le chemin,
+ouvre le fichier final sans suivre un lien, conserve le descripteur et exécute
+par `/proc/self/fd/N`. Le fichier doit être régulier, exécutable, possédé par
+root, sans bits setuid/setgid et non inscriptible par groupe/autres. Cette
+restriction évite qu'un exec setuid efface le `PR_SET_PDEATHSIG` posé sur le
+monitor. La sonde `--version` s'exécute depuis le même descripteur épinglé ;
+sa sortie est bornée à 256 octets et à cinq secondes. Le parseur accepte
+`major.minor.patch` stable et refuse toute version antérieure à 0.12.0.
+Aucune dépendance n'a été ajoutée : `serde_json` était déjà une dépendance du
+crate et sert à lire le JSON `--info-fd`.
 
 Bubblewrap applique ses bind mounts de répertoires de manière récursive
 (`BIND_RECURSIVE` dans `setup_op_bind_mount_fd`). Les sous-montages présents
