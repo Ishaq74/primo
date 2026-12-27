@@ -17,7 +17,7 @@ The first candidate is a composed, rootless Linux sandbox:
 | Mount and filesystem view | Bubblewrap-created mount namespace, explicit read-only binds, isolated writable build area; evaluate Landlock as a second restriction layer | Probe and verify the exact mounts/rules; no ambient home, secrets, sockets, or project write access |
 | Network | New network namespace with no external interfaces | Verify namespace identity and demonstrate denied egress from the child |
 | Process tree | PID namespace with a reaper, parent-death handling, and cgroup membership | Descendant adversarial tests and complete teardown |
-| CPU, memory, process count | Delegated cgroup v2 controllers | Write limits, read them back, and test actual enforcement |
+| Memory and process count | Delegated cgroup v2 `memory` and `pids` controllers | Write `memory.max` / `pids.max`, read them back, and test actual enforcement |
 | Wall time and output | Existing broker deadline and bounded pipe readers, plus process-group/cgroup teardown | Timeout, cancellation, output-flood, and descendant tests |
 | Syscall filtering | Seccomp-BPF only for a later strict profile | A separately reviewed policy and syscall-denial conformance tests |
 
@@ -34,7 +34,7 @@ Upstream references:
 
 Bubblewrap would be an explicitly documented **system runtime prerequisite**, not a Cargo crate dependency. This avoids adding a Rust wrapper crate that only forwards command-line options, but it does introduce an external executable into the trusted computing base. Before use, Primo must resolve it from a controlled system path, reject project-controlled binaries and unsafe writable locations, validate its supported version/options, and fail closed if it is absent or unsuitable. The package/version and supported distribution matrix must be pinned before enabling the backend.
 
-Bubblewrap alone is not sufficient. In particular, its cgroup namespace option is not a resource quota. Resource limits require a writable delegated cgroup v2 subtree. The backend must create a private child cgroup, apply and read back memory/CPU/PID limits, place the sandbox launcher in it before untrusted code starts, and remove it after all descendants exit. If the host does not delegate the required controllers, the backend must refuse.
+Bubblewrap alone is not sufficient. In particular, its cgroup namespace option is not a resource quota. Resource limits require a writable delegated cgroup v2 subtree. The backend must create a private child cgroup, apply and read back memory/PID limits, place the sandbox launcher in it before untrusted code starts, and remove it after all descendants exit. If the host does not delegate the required controllers, the backend must refuse.
 
 Bubblewrap's `--size BYTES --tmpfs DEST` option can cap a per-execution target or temporary filesystem. This is preferable to treating a per-file `RLIMIT_FSIZE` as an aggregate disk quota. The exact Bubblewrap version must be checked for this option, and the mounted filesystem size must be verified inside the sandbox. Upstream option reference: https://github.com/containers/bubblewrap/blob/main/bwrap.xml.
 
@@ -99,6 +99,15 @@ mount and the process's actual cgroup directory. It reads
 `cgroup.controllers` and `cgroup.subtree_control` and reports the distinction
 between controllers visible to the current cgroup and controllers enabled for
 its children. Mountinfo path escapes are decoded before constructing paths.
+
+The first limit plan is intentionally narrower than a complete resource
+manager. It derives only `memory.max` from `max_memory_bytes` and `pids.max`
+from `max_processes`, then compares the kernel read-back values exactly.
+It rejects an unlimited (`max`) or mismatched read-back. It does not write
+controls or create cgroups. Wall time and output remain supervisor duties;
+aggregate disk is a bounded tmpfs/filesystem duty. The current
+`ResourceLimits` type has no CPU quota, so the backend must not claim CPU
+throttling or invent a fixed quota.
 
 This probe is deliberately read-only. It does **not** test whether the process
 can create a child cgroup, write controller settings, or enforce a limit; file
@@ -170,7 +179,7 @@ This is an architectural prerequisite, not a convenience API. Do not work around
 - Writes to the source workspace fail; writes to the dedicated target/temp area succeed within the configured aggregate bound.
 - TCP, UDP, DNS, IPv4/IPv6, loopback, and inherited network descriptors cannot reach the host/network.
 - A child process cannot see or signal host processes and cannot escape teardown by forking, re-parenting, detaching, or creating a new session.
-- Memory, CPU, PID, wall-time, disk, and output limits are actually enforced.
+- Memory and PID limits are enforced by cgroup v2; wall-time and output by the supervisor; aggregate disk by the bounded writable filesystem. No CPU quota is currently represented by `ResourceLimits`.
 - A deliberately malicious build script cannot read a host sentinel outside the allowlist, modify the source workspace, or communicate over the network.
 - Any setup failure before the exec barrier proves that the untrusted payload never started.
 - Timeout, cancellation, normal exit, child crash, and broker failure all clean up the complete process tree and cgroup.
