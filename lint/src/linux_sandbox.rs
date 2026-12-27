@@ -9,9 +9,10 @@ use std::{
     collections::BTreeSet,
     fs,
     fs::File,
-    io::{self, Read},
+    io::{self, Read, Write},
     os::fd::{AsRawFd, FromRawFd},
     path::{Component, Path, PathBuf},
+    process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -665,6 +666,97 @@ impl std::error::Error for CgroupKillError {
         match self {
             Self::Io { source, .. } => Some(source),
             Self::Readback(source) => Some(source),
+            _ => None,
+        }
+    }
+}
+
+/// Spawn Bubblewrap with its exec barrier closed, place its PID in the target
+/// cgroup, verify membership, and only then release the barrier.
+///
+/// The executable must be a trusted Bubblewrap binary. Caller arguments are
+/// inserted before the command separator; this function owns --block-fd 0 and
+/// refuses caller-supplied block-fd options to avoid ambiguous barrier setup.
+/// On every failure after spawn, the blocked launcher is killed and waited
+/// before its pipe is closed.
+pub(crate) fn spawn_blocked_bubblewrap(
+    executable: &Path,
+    arguments: &[std::ffi::OsString],
+    cgroup_directory: &File,
+) -> Result<Child, CgroupBlockedLaunchError> {
+    if !executable.is_absolute() {
+        return Err(CgroupBlockedLaunchError::ExecutableMustBeAbsolute);
+    }
+    if arguments.iter().any(|argument| {
+        argument == std::ffi::OsStr::new("--block-fd")
+            || argument.to_string_lossy().starts_with("--block-fd=")
+    }) {
+        return Err(CgroupBlockedLaunchError::CallerOwnsBlockFd);
+    }
+
+    let separator = arguments
+        .iter()
+        .position(|argument| argument == std::ffi::OsStr::new("--"))
+        .unwrap_or(arguments.len());
+    let mut command = Command::new(executable);
+    command
+        .args(&arguments[..separator])
+        .arg("--block-fd")
+        .arg("0")
+        .args(&arguments[separator..])
+        .stdin(Stdio::piped());
+
+    let mut child = command.spawn().map_err(CgroupBlockedLaunchError::Spawn)?;
+    let placement = move_process_to_cgroup(cgroup_directory, child.id());
+    if let Err(error) = placement {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(CgroupBlockedLaunchError::Placement(error));
+    }
+
+    let release = match child.stdin.as_mut() {
+        Some(stdin) => stdin.write_all(&[0]).and_then(|()| stdin.flush()),
+        None => Err(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "Bubblewrap barrier stdin was not created",
+        )),
+    };
+    if let Err(source) = release {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(CgroupBlockedLaunchError::Release(source));
+    }
+    // Bubblewrap consumes one byte and closes the block fd before exec.
+    drop(child.stdin.take());
+    Ok(child)
+}
+
+#[derive(Debug)]
+pub(crate) enum CgroupBlockedLaunchError {
+    ExecutableMustBeAbsolute,
+    CallerOwnsBlockFd,
+    Spawn(io::Error),
+    Placement(CgroupProcessPlacementError),
+    Release(io::Error),
+}
+
+impl std::fmt::Display for CgroupBlockedLaunchError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ExecutableMustBeAbsolute => formatter.write_str("Bubblewrap executable path must be absolute"),
+            Self::CallerOwnsBlockFd => formatter.write_str("caller must not supply --block-fd; the launcher owns it"),
+            Self::Spawn(source) => write!(formatter, "spawning blocked Bubblewrap: {source}"),
+            Self::Placement(source) => write!(formatter, "placing blocked Bubblewrap in cgroup: {source}"),
+            Self::Release(source) => write!(formatter, "releasing Bubblewrap exec barrier: {source}"),
+        }
+    }
+}
+
+impl std::error::Error for CgroupBlockedLaunchError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Spawn(source) | Self::Release(source) => Some(source),
+            Self::Placement(source) => Some(source),
             _ => None,
         }
     }
@@ -1686,5 +1778,29 @@ mod tests {
             fs::read_to_string(directory.path().join("cgroup.kill")).unwrap(),
             "sentinel"
         );
+    }
+
+    #[test]
+    fn blocked_bubblewrap_rejects_relative_executable_before_spawn() {
+        assert!(matches!(
+            spawn_blocked_bubblewrap(
+                Path::new("bwrap"),
+                &[],
+                &File::open("/").unwrap()
+            ),
+            Err(CgroupBlockedLaunchError::ExecutableMustBeAbsolute)
+        ));
+    }
+
+    #[test]
+    fn blocked_bubblewrap_rejects_caller_owned_block_fd() {
+        assert!(matches!(
+            spawn_blocked_bubblewrap(
+                Path::new("/usr/bin/bwrap"),
+                &[std::ffi::OsString::from("--block-fd=3")],
+                &File::open("/").unwrap()
+            ),
+            Err(CgroupBlockedLaunchError::CallerOwnsBlockFd)
+        ));
     }
 }
