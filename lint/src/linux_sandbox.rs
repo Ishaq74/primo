@@ -2073,7 +2073,7 @@ fn find_nested_mount_points(
 fn path_for_directory_handle(directory: &File) -> Result<PathBuf, CgroupProbeError> {
     let proc_path = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
     let resolved = fs::read_link(&proc_path).map_err(|source| CgroupProbeError::Io {
-        path: proc_path,
+        path: proc_path.clone(),
         source,
     })?;
     if !is_normalized_absolute_path(&resolved) {
