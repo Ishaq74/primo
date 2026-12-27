@@ -801,6 +801,11 @@ pub(crate) fn supervise_blocked_bubblewrap(
     use crate::execution::{ExecutionError, ExecutionOutput, ProcessStatus};
 
     if timeout.is_zero() || max_output_bytes == 0 {
+        // No reader will be started for invalid parameters; close the read
+        // ends so a still-running child cannot fill pipes while termination
+        // is being attempted.
+        drop(child.stdout.take());
+        drop(child.stderr.take());
         terminate_blocked_cgroup(child, cgroup_directory)?;
         return Err(ExecutionError::InvalidDecision);
     }
