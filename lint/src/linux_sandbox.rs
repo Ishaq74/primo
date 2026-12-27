@@ -865,18 +865,56 @@ fn configure_inherited_directories(
     command: &mut Command,
     directories: &[&File],
 ) -> Result<(), CgroupBlockedLaunchError> {
-    let descriptors = validate_inherited_directories(directories)?;
+    configure_inherited_descriptors(command, directories, &[])
+}
+
+fn configure_inherited_descriptors(
+    command: &mut Command,
+    directories: &[&File],
+    additional_descriptors: &[RawFd],
+) -> Result<(), CgroupBlockedLaunchError> {
+    let mut descriptors = validate_inherited_directories(directories)?;
+    for descriptor in additional_descriptors {
+        if *descriptor <= libc::STDERR_FILENO {
+            return Err(CgroupBlockedLaunchError::InheritedDescriptorReserved(
+                *descriptor,
+            ));
+        }
+        // SAFETY: the caller keeps each additional descriptor alive through spawn.
+        let flags = unsafe { libc::fcntl(*descriptor, libc::F_GETFD) };
+        if flags < 0 {
+            return Err(CgroupBlockedLaunchError::InvalidInheritedDescriptor {
+                descriptor: *descriptor,
+                source: io::Error::last_os_error(),
+            });
+        }
+        if flags & libc::FD_CLOEXEC == 0 {
+            return Err(CgroupBlockedLaunchError::InheritedDescriptorNotCloseOnExec(
+                *descriptor,
+            ));
+        }
+        if descriptors.contains(descriptor) {
+            return Err(CgroupBlockedLaunchError::InvalidInheritedDescriptor {
+                descriptor: *descriptor,
+                source: io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "duplicate inherited descriptor",
+                ),
+            });
+        }
+        descriptors.push(*descriptor);
+    }
     if descriptors.is_empty() {
         return Ok(());
     }
 
     use std::os::unix::process::CommandExt;
 
-    // The parent keeps every File alive. Only the post-fork child clears
-    // FD_CLOEXEC, and only for this explicit allowlist.
-    // SAFETY: the pre-exec closure only calls fcntl on descriptors retained
-    // by directories. It performs no allocation, locking, or interaction
-    // with Rust-owned shared state after fork.
+    // The parent keeps every descriptor owner alive. Only the post-fork child
+    // clears FD_CLOEXEC, and only for this explicit allowlist.
+    // SAFETY: the pre-exec closure only calls fcntl on descriptors retained by
+    // the caller. It performs no allocation, locking, or Rust-owned shared
+    // state interaction after fork.
     unsafe {
         command.pre_exec(move || {
             for descriptor in &descriptors {
@@ -884,12 +922,7 @@ fn configure_inherited_directories(
                 if flags < 0 {
                     return Err(io::Error::last_os_error());
                 }
-                if libc::fcntl(
-                    *descriptor,
-                    libc::F_SETFD,
-                    flags & !libc::FD_CLOEXEC,
-                ) < 0
-                {
+                if libc::fcntl(*descriptor, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
                     return Err(io::Error::last_os_error());
                 }
             }
