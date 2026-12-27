@@ -809,6 +809,23 @@ impl CgroupControllerLease {
     }
 }
 
+impl CgroupControllerActivationError {
+    /// Recover ownership of controllers whose rollback could not be verified.
+    ///
+    /// If the post-rollback probe itself failed, the lease conservatively
+    /// retains every controller activated by the failed operation.
+    pub(crate) fn residual_lease(&self) -> Option<CgroupControllerLease> {
+        match self {
+            Self::Rollback { remaining, .. } if !remaining.is_empty() => {
+                Some(CgroupControllerLease {
+                    activated: remaining.clone(),
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Enable the resource controllers for child cgroups after a fresh preflight.
 ///
 /// Each missing controller is written as one complete cgroup command.
@@ -930,17 +947,24 @@ fn rollback_controller_activations(
         }
     }
 
+    let mut remaining = Vec::new();
     match probe_cgroup_controller_readiness(parent) {
         Ok(current) => {
             for controller in activated {
                 if current.enabled_for_children.contains(*controller) {
+                    remaining.push(*controller);
                     failures.push(CgroupControllerActivationError::RollbackVerification(
                         (*controller).to_owned(),
                     ));
                 }
             }
         }
-        Err(error) => failures.push(CgroupControllerActivationError::Readiness(error)),
+        Err(error) => {
+            // The state is unknown, so retain ownership conservatively and
+            // let the caller retry with a fresh probe before any relocation.
+            remaining.extend_from_slice(activated);
+            failures.push(CgroupControllerActivationError::Readiness(error));
+        }
     }
 
     if failures.is_empty() {
@@ -949,6 +973,7 @@ fn rollback_controller_activations(
         CgroupControllerActivationError::Rollback {
             cause: Box::new(cause),
             failures,
+            remaining,
         }
     }
 }
@@ -1018,6 +1043,7 @@ pub(crate) enum CgroupControllerActivationError {
     Rollback {
         cause: Box<CgroupControllerActivationError>,
         failures: Vec<CgroupControllerActivationError>,
+        remaining: Vec<&'static str>,
     },
     Release {
         failures: Vec<CgroupControllerActivationError>,
@@ -1037,7 +1063,7 @@ impl std::fmt::Display for CgroupControllerActivationError {
             }
             Self::Verification => formatter.write_str("required cgroup controllers were not enabled after activation"),
             Self::RollbackVerification(controller) => write!(formatter, "controller {controller} remained enabled after rollback"),
-            Self::Rollback { cause, failures } => {
+            Self::Rollback { cause, failures, .. } => {
                 write!(formatter, "{cause}; rollback also had {} failure(s): ", failures.len())?;
                 for (index, failure) in failures.iter().enumerate() {
                     if index > 0 { formatter.write_str("; ")?; }
