@@ -4785,6 +4785,33 @@ mod tests {
     }
 
     #[test]
+    fn dropping_blocked_bubblewrap_reaps_the_direct_child() {
+        let child = Command::new("/bin/sleep")
+            .arg("0.05")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let child_pid = child.id();
+
+        let mut watchdog_process = Command::new("/bin/true").spawn().unwrap();
+        assert!(watchdog_process.wait().unwrap().success());
+        let blocked = BlockedBubblewrap {
+            child,
+            watchdog: CgroupWatchdog {
+                process: watchdog_process,
+                disarm_writer: None,
+            },
+        };
+
+        drop(blocked);
+        assert!(
+            !PathBuf::from(format!("/proc/{child_pid}")).exists(),
+            "dropping the blocked launch must reap its direct child"
+        );
+    }
+
+    #[test]
     fn invalid_supervisor_limits_still_terminate_the_launched_child() {
         let mut child = Command::new("/bin/sleep")
             .arg("30")
