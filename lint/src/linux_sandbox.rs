@@ -118,6 +118,90 @@ pub(crate) fn probe_cgroup_v2(proc_root: &Path) -> Result<CgroupV2Probe, CgroupP
     })
 }
 
+/// The subset of policy limits that cgroup v2 can enforce directly with
+/// the controllers required by the current probe.
+///
+/// Wall time belongs to the process supervisor, output to bounded pipe
+/// readers, and aggregate disk usage to a size-limited writable filesystem.
+/// ResourceLimits has no CPU quota, so this plan deliberately invents none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CgroupLimitPlan {
+    settings: [CgroupLimitSetting; 2],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CgroupLimitSetting {
+    file: &'static str,
+    expected: u64,
+}
+
+impl CgroupLimitPlan {
+    pub(crate) fn from_resource_limits(limits: crate::security::ResourceLimits) -> Self {
+        Self {
+            settings: [
+                CgroupLimitSetting { file: "memory.max", expected: limits.max_memory_bytes },
+                CgroupLimitSetting { file: "pids.max", expected: u64::from(limits.max_processes) },
+            ],
+        }
+    }
+
+    /// Verify values after a separate setup phase has written the controls.
+    /// This method is read-only and never activates a limit itself.
+    pub(crate) fn verify_readback(
+        &self,
+        cgroup_directory: &Path,
+    ) -> Result<(), CgroupLimitVerificationError> {
+        for setting in &self.settings {
+            let path = cgroup_directory.join(setting.file);
+            let contents = fs::read_to_string(&path).map_err(|source| {
+                CgroupLimitVerificationError::Io { path: path.clone(), source }
+            })?;
+            let actual = contents.trim().parse::<u64>().map_err(|_| {
+                CgroupLimitVerificationError::InvalidValue {
+                    path: path.clone(),
+                    value: contents.trim().to_owned(),
+                }
+            })?;
+            if actual != setting.expected {
+                return Err(CgroupLimitVerificationError::Mismatch {
+                    path, expected: setting.expected, actual,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum CgroupLimitVerificationError {
+    Io { path: PathBuf, source: io::Error },
+    InvalidValue { path: PathBuf, value: String },
+    Mismatch { path: PathBuf, expected: u64, actual: u64 },
+}
+
+impl std::fmt::Display for CgroupLimitVerificationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io { path, source } => write!(formatter, "reading {}: {source}", path.display()),
+            Self::InvalidValue { path, value } => write!(
+                formatter, "cgroup control {} returned non-numeric value {:?}", path.display(), value
+            ),
+            Self::Mismatch { path, expected, actual } => write!(
+                formatter, "cgroup control {} is {actual}, expected {expected}", path.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CgroupLimitVerificationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
 fn read_to_string(path: &Path) -> Result<String, CgroupProbeError> {
     fs::read_to_string(path).map_err(|source| CgroupProbeError::Io {
         path: path.to_path_buf(),
@@ -263,4 +347,53 @@ mod tests {
             "/sys/fs/cgroup/my group"
         );
     }
+    #[test]
+    fn cgroup_limit_plan_uses_policy_memory_and_process_limits() {
+        let limits = crate::security::ResourceLimits {
+            wall_time_seconds: 31,
+            max_output_bytes: 4096,
+            max_processes: 7,
+            max_memory_bytes: 123_456,
+            max_disk_bytes: 987_654,
+        };
+        let plan = CgroupLimitPlan::from_resource_limits(limits);
+        let directory = tempdir().unwrap();
+        fs::write(directory.path().join("memory.max"), "123456\n").unwrap();
+        fs::write(directory.path().join("pids.max"), "7\n").unwrap();
+        plan.verify_readback(directory.path()).unwrap();
+    }
+
+    #[test]
+    fn cgroup_limit_plan_rejects_a_kernel_readback_mismatch() {
+        let limits = crate::security::ResourceLimits {
+            max_memory_bytes: 1024,
+            max_processes: 8,
+            ..crate::security::ResourceLimits::default()
+        };
+        let plan = CgroupLimitPlan::from_resource_limits(limits);
+        let directory = tempdir().unwrap();
+        fs::write(directory.path().join("memory.max"), "2048\n").unwrap();
+        fs::write(directory.path().join("pids.max"), "8\n").unwrap();
+        assert!(matches!(
+            plan.verify_readback(directory.path()),
+            Err(CgroupLimitVerificationError::Mismatch {
+                expected: 1024, actual: 2048, ..
+            })
+        ));
+    }
+
+    #[test]
+    fn cgroup_limit_plan_refuses_unlimited_or_invalid_readback() {
+        let plan = CgroupLimitPlan::from_resource_limits(
+            crate::security::ResourceLimits::default(),
+        );
+        let directory = tempdir().unwrap();
+        fs::write(directory.path().join("memory.max"), "max\n").unwrap();
+        fs::write(directory.path().join("pids.max"), "64\n").unwrap();
+        assert!(matches!(
+            plan.verify_readback(directory.path()),
+            Err(CgroupLimitVerificationError::InvalidValue { .. })
+        ));
+    }
+
 }
