@@ -136,19 +136,43 @@ impl LintEngine {
                 "--fix and --diff cannot be used together".to_owned(),
             ));
         }
-        if !request.target.exists() {
-            return Err(LintError::InvalidTarget(request.target));
-        }
-
-        let scan_root = if request.target.is_dir() {
+        // Open the target's parent first, then classify the target relative
+        // to that pinned directory handle. Path::exists/is_dir would follow
+        // symlinks and introduce a path-based race before Workspace is active.
+        let scan_root = if request.target.file_name().is_none() {
             request.target.clone()
         } else {
             analysis_root_for_file(&request.target)
         };
-        let workspace = Workspace::open(&scan_root).map_err(|error| LintError::ReadFile {
-            path: scan_root.clone(),
-            message: format!("could not open analysis workspace: {error}"),
+        let parent_workspace = Workspace::open(&scan_root).map_err(|error| {
+            LintError::ReadFile {
+                path: scan_root.clone(),
+                message: format!("could not open analysis workspace: {error}"),
+            }
         })?;
+        let target_exists = parent_workspace
+            .exists(&request.target)
+            .map_err(|error| LintError::ReadFile {
+                path: request.target.clone(),
+                message: format!("could not inspect analysis target: {error}"),
+            })?;
+        if !target_exists {
+            return Err(LintError::InvalidTarget(request.target));
+        }
+        let workspace = if parent_workspace
+            .is_dir(&request.target)
+            .map_err(|error| LintError::ReadFile {
+                path: request.target.clone(),
+                message: format!("could not inspect analysis target: {error}"),
+            })?
+        {
+            Workspace::open(&request.target).map_err(|error| LintError::ReadFile {
+                path: request.target.clone(),
+                message: format!("could not open analysis workspace: {error}"),
+            })?
+        } else {
+            parent_workspace
+        };
         let config = load_config(&request, &workspace)?;
         let policy_timeout_ceiling = request.security_policy.resource_limits().wall_time_seconds;
         let cargo_timeout_seconds = request
@@ -1226,6 +1250,21 @@ where
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn target_classification_uses_workspace_handles_and_rejects_missing_targets() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("README.md");
+        let nested = directory.path().join("docs");
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(&file, "# Title\\n").unwrap();
+
+        let parent = Workspace::open(directory.path()).unwrap();
+        assert!(parent.exists(&file).unwrap());
+        assert!(!parent.is_dir(&file).unwrap());
+        assert!(parent.is_dir(&nested).unwrap());
+        assert!(!parent.exists(&directory.path().join("missing.md")).unwrap());
+    }
 
     #[test]
     fn bare_relative_file_uses_current_directory_as_workspace_root() {
