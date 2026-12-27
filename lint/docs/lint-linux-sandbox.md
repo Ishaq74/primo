@@ -123,6 +123,15 @@ following attacker-controlled path components, retain ownership through
 setup/verification/teardown, and never treat a path-only lookup as proof of
 cgroup identity.
 
+The numeric limit read-back uses the same bounded-read discipline:
+`memory.max` and `pids.max` are read through a descriptor-relative
+open and at most 4 MiB + 1 byte is consumed. The extra byte detects an
+oversized response without allowing an unbounded allocation. A value beyond
+the limit is a dedicated verification error, not a parse failure or a
+truncated value that could accidentally compare equal. The current kernel
+controls return short numeric values; this bound is defense in depth for
+unexpected or substituted test inputs.
+
 The acquisition primitive is now also specified in code:
 `open_cgroup_directory` takes a retained filesystem-root descriptor and
 resolves the mount point plus process cgroup path with Linux `openat2`,
