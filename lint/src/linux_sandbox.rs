@@ -349,6 +349,149 @@ impl std::error::Error for CgroupChildCreateError {
     }
 }
 
+/// Read-only state needed before domain controllers may be enabled for children.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CgroupControllerReadiness {
+    cgroup_type: String,
+    process_count: usize,
+    available_controllers: BTreeSet<String>,
+    enabled_for_children: BTreeSet<String>,
+}
+
+impl CgroupControllerReadiness {
+    pub(crate) fn process_count(&self) -> usize { self.process_count }
+
+    /// Point-in-time preflight only; the kernel rechecks this when controls are written.
+    pub(crate) fn may_enable_required_controllers(&self) -> bool {
+        self.cgroup_type == "domain"
+            && self.process_count == 0
+            && REQUIRED_CONTROLLERS.iter().all(|name| self.available_controllers.contains(*name))
+    }
+
+    pub(crate) fn required_controllers_already_enabled(&self) -> bool {
+        REQUIRED_CONTROLLERS.iter().all(|name| {
+            self.available_controllers.contains(*name)
+                && self.enabled_for_children.contains(*name)
+        })
+    }
+}
+
+/// Inspect the parent before any controller activation attempt. This function
+/// is read-only and its result is not a reservation against concurrent changes.
+pub(crate) fn probe_cgroup_controller_readiness(
+    cgroup_directory: &File,
+) -> Result<CgroupControllerReadiness, CgroupControllerReadinessError> {
+    let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: fstatfs initializes the structure on success.
+    if unsafe { libc::fstatfs(cgroup_directory.as_raw_fd(), filesystem.as_mut_ptr()) } != 0 {
+        return Err(CgroupControllerReadinessError::Io {
+            path: PathBuf::from("."),
+            source: io::Error::last_os_error(),
+        });
+    }
+    // SAFETY: fstatfs succeeded and initialized the structure.
+    let filesystem = unsafe { filesystem.assume_init() };
+    const CGROUP2_SUPER_MAGIC: libc::c_long = 0x6367_7270;
+    if filesystem.f_type as libc::c_long != CGROUP2_SUPER_MAGIC {
+        return Err(CgroupControllerReadinessError::NotCgroup2);
+    }
+
+    let cgroup_type = read_control_text(cgroup_directory, "cgroup.type")?;
+    let process_list = read_control_text(cgroup_directory, "cgroup.procs")?;
+    let available = read_control_text(cgroup_directory, "cgroup.controllers")?;
+    let enabled = read_control_text(cgroup_directory, "cgroup.subtree_control")?;
+    parse_cgroup_controller_readiness(&cgroup_type, &process_list, &available, &enabled)
+}
+
+fn parse_cgroup_controller_readiness(
+    cgroup_type: &str,
+    process_list: &str,
+    available: &str,
+    enabled: &str,
+) -> Result<CgroupControllerReadiness, CgroupControllerReadinessError> {
+    let cgroup_type = cgroup_type.trim();
+    if !matches!(cgroup_type, "domain" | "domain threaded" | "threaded") {
+        return Err(CgroupControllerReadinessError::InvalidCgroupType(cgroup_type.to_owned()));
+    }
+    let mut process_count = 0usize;
+    for line in process_list.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        match line.parse::<u32>() {
+            Ok(pid) if pid > 0 => process_count += 1,
+            _ => return Err(CgroupControllerReadinessError::InvalidProcessId(line.to_owned())),
+        }
+    }
+
+    Ok(CgroupControllerReadiness {
+        cgroup_type: cgroup_type.to_owned(),
+        process_count,
+        available_controllers: available.split_whitespace().map(str::to_owned).collect(),
+        enabled_for_children: enabled.split_whitespace().map(str::to_owned).collect(),
+    })
+}
+
+fn read_control_text(
+    directory: &File,
+    name: &'static str,
+) -> Result<String, CgroupControllerReadinessError> {
+    let path = PathBuf::from(name);
+    let name = std::ffi::CString::new(name).expect("static control names contain no NUL");
+    // SAFETY: directory is borrowed and the fixed control name is NUL-terminated.
+    // O_NOFOLLOW prevents a symlink from redirecting the control-file lookup.
+    let descriptor = unsafe {
+        libc::openat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+        )
+    };
+    if descriptor < 0 {
+        return Err(CgroupControllerReadinessError::Io {
+            path,
+            source: io::Error::last_os_error(),
+        });
+    }
+    // SAFETY: openat returned a new descriptor, transferred exactly once.
+    let mut file = unsafe { File::from_raw_fd(descriptor) };
+    let mut contents = String::new();
+    file.read_to_string(&mut contents)
+        .map_err(|source| CgroupControllerReadinessError::Io { path, source })?;
+    Ok(contents)
+}
+
+#[derive(Debug)]
+pub(crate) enum CgroupControllerReadinessError {
+    NotCgroup2,
+    Io { path: PathBuf, source: io::Error },
+    InvalidCgroupType(String),
+    InvalidProcessId(String),
+}
+
+impl std::fmt::Display for CgroupControllerReadinessError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotCgroup2 => formatter.write_str("controller parent is not on cgroup v2"),
+            Self::Io { path, source } => write!(
+                formatter, "reading cgroup readiness control {}: {source}", path.display()
+            ),
+            Self::InvalidCgroupType(value) => {
+                write!(formatter, "unsupported cgroup.type value {value:?}")
+            }
+            Self::InvalidProcessId(value) => {
+                write!(formatter, "invalid PID in cgroup.procs: {value:?}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for CgroupControllerReadinessError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
 /// Read-only observation of whether current credentials can open selected
 /// cgroup control files for writing. This does not prove mkdirat or quota writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1026,4 +1169,42 @@ mod tests {
         ));
     }
 
+
+    #[test]
+    fn controller_readiness_requires_empty_domain_and_available_controllers() {
+        let ready = parse_cgroup_controller_readiness(
+            "domain\\n", "", "memory pids cpu\\n", "cpu\\n"
+        ).unwrap();
+        assert_eq!(ready.process_count(), 0);
+        assert!(ready.may_enable_required_controllers());
+        assert!(!ready.required_controllers_already_enabled());
+
+        let populated = parse_cgroup_controller_readiness(
+            "domain\\n", "123\\n", "memory pids\\n", ""
+        ).unwrap();
+        assert_eq!(populated.process_count(), 1);
+        assert!(!populated.may_enable_required_controllers());
+
+        let missing = parse_cgroup_controller_readiness(
+            "domain\\n", "", "memory\\n", ""
+        ).unwrap();
+        assert!(!missing.may_enable_required_controllers());
+    }
+
+    #[test]
+    fn controller_readiness_rejects_threaded_and_malformed_states() {
+        let threaded = parse_cgroup_controller_readiness(
+            "threaded\\n", "", "memory pids\\n", ""
+        ).unwrap();
+        assert!(!threaded.may_enable_required_controllers());
+
+        assert!(matches!(
+            parse_cgroup_controller_readiness("unknown\\n", "", "memory pids", ""),
+            Err(CgroupControllerReadinessError::InvalidCgroupType(_))
+        ));
+        assert!(matches!(
+            parse_cgroup_controller_readiness("domain\\n", "not-a-pid\\n", "memory pids", ""),
+            Err(CgroupControllerReadinessError::InvalidProcessId(_))
+        ));
+    }
 }
