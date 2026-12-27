@@ -1727,7 +1727,7 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
             Self::ExecutableMustBeAbsolute => formatter.write_str("Bubblewrap executable path must be absolute"),
             Self::ExecutableOpen { path, source } => write!(formatter, "opening trusted Bubblewrap executable {}: {source}", path.display()),
             Self::ExecutableDescriptorReserved(descriptor) => write!(formatter, "Bubblewrap executable descriptor {descriptor} overlaps standard I/O"),
-            Self::ExecutableNotTrusted(path) => write!(formatter, "Bubblewrap executable {} must be root-owned, regular, executable, non-setuid and not group/world-writable", path.display()),
+            Self::ExecutableNotTrusted(path) => write!(formatter, "Bubblewrap executable {} must be root-owned, regular, executable, non-setid, without file capabilities and not group/world-writable", path.display()),
             Self::VersionProbe(source) => write!(formatter, "probing Bubblewrap version: {source}"),
             Self::VersionOutputTooLarge => formatter.write_str("Bubblewrap --version output exceeded its size limit"),
             Self::VersionTimeout => formatter.write_str("Bubblewrap --version probe timed out"),
