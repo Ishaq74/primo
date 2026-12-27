@@ -1663,6 +1663,7 @@ pub(crate) fn supervise_blocked_bubblewrap(
         Err(error) => {
             drop(stderr);
             terminate_blocked_cgroup(child, cgroup_directory)?;
+            disarm_cgroup_watchdog(&mut blocked.watchdog)?;
             return Err(ExecutionError::Io {
                 stage: "starting Bubblewrap stdout reader",
                 message: error.to_string(),
