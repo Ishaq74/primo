@@ -949,13 +949,42 @@ fn terminate_blocked_cgroup(
             Ok(())
         }
         Err(error) => {
-            // This only terminates the direct Bubblewrap process. It is not a
-            // substitute for cgroup teardown, so the failure remains visible.
-            let _ = child.kill();
-            let _ = child.wait();
+            // This only attempts to terminate the direct Bubblewrap process.
+            // Bound the wait: a failed cgroup kill must not make supervision
+            // hang forever on a child that cannot be reaped.
+            let direct_kill_error = child.kill().err();
+            let reap_deadline = Instant::now() + Duration::from_secs(5);
+            let mut reap_error = None;
+            let mut reaped = false;
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => {
+                        reaped = true;
+                        break;
+                    }
+                    Ok(None) if Instant::now() < reap_deadline => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Ok(None) => break,
+                    Err(wait_error) => {
+                        reap_error = Some(wait_error);
+                        break;
+                    }
+                }
+            }
+
+            let mut message = error.to_string();
+            if let Some(kill_error) = direct_kill_error {
+                message.push_str(&format!("; direct Bubblewrap kill failed: {kill_error}"));
+            }
+            if let Some(wait_error) = reap_error {
+                message.push_str(&format!("; direct Bubblewrap wait failed: {wait_error}"));
+            } else if !reaped {
+                message.push_str("; direct Bubblewrap exit was not confirmed within 5 seconds");
+            }
             Err(crate::execution::ExecutionError::Io {
                 stage: "verifying Bubblewrap cgroup teardown",
-                message: error.to_string(),
+                message,
             })
         }
     }
