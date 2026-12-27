@@ -5,6 +5,9 @@ mod execution;
 pub use execution::CancellationToken;
 mod limits;
 #[cfg(target_os = "linux")]
+#[allow(dead_code)] // Probes are diagnostic only until the complete backend is enforceable.
+mod linux_sandbox;
+#[cfg(target_os = "linux")]
 #[allow(dead_code)] // Not wired into execution until every sandbox gate is enforceable.
 mod linux_sandbox_plan;
 mod markdown;
