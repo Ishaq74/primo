@@ -698,7 +698,8 @@ fn cargo_root(target: &Path, workspace: &Workspace) -> Option<PathBuf> {
     } else {
         std::env::current_dir().ok()?.join(target)
     };
-    let mut candidate = if target.is_dir() {
+    let target_is_directory = workspace.is_dir(target).ok()?;
+    let mut candidate = if target_is_directory {
         absolute
     } else {
         absolute.parent()?.to_path_buf()
