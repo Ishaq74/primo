@@ -523,6 +523,124 @@ impl std::error::Error for CgroupControllerActivationError {
     }
 }
 
+/// Move a trusted, still-blocked launcher into its configured cgroup.
+///
+/// The caller must keep the launch barrier closed until this function succeeds.
+/// For Bubblewrap, the intended protocol is --block-fd 0 with stdin kept open:
+/// Bubblewrap must not be allowed to continue to its fork/exec before placement
+/// and read-back have succeeded. This helper cannot itself prove that precondition.
+pub(crate) fn place_blocked_process_in_cgroup(
+    cgroup_directory: &File,
+    process_id: u32,
+) -> Result<(), CgroupProcessPlacementError> {
+    if process_id == 0 {
+        return Err(CgroupProcessPlacementError::InvalidProcessId);
+    }
+
+    let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: fstatfs initializes the structure on success.
+    if unsafe { libc::fstatfs(cgroup_directory.as_raw_fd(), filesystem.as_mut_ptr()) } != 0 {
+        return Err(CgroupProcessPlacementError::Io {
+            path: PathBuf::from("."),
+            source: io::Error::last_os_error(),
+        });
+    }
+    // SAFETY: fstatfs succeeded and initialized the structure.
+    let filesystem = unsafe { filesystem.assume_init() };
+    const CGROUP2_SUPER_MAGIC: libc::c_long = 0x6367_7270;
+    if filesystem.f_type as libc::c_long != CGROUP2_SUPER_MAGIC {
+        return Err(CgroupProcessPlacementError::NotCgroup2);
+    }
+
+    let path = PathBuf::from("cgroup.procs");
+    let control = std::ffi::CString::new("cgroup.procs")
+        .expect("static control name contains no NUL");
+    let command = format!("{process_id}\\n");
+    // SAFETY: directory is borrowed and the fixed control name is NUL-terminated.
+    // O_NOFOLLOW prevents a symlink from redirecting the membership write.
+    let descriptor = unsafe {
+        libc::openat(
+            cgroup_directory.as_raw_fd(),
+            control.as_ptr(),
+            libc::O_WRONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+        )
+    };
+    if descriptor < 0 {
+        return Err(CgroupProcessPlacementError::Io {
+            path,
+            source: io::Error::last_os_error(),
+        });
+    }
+    // SAFETY: openat returned a new descriptor, transferred exactly once.
+    let file = unsafe { File::from_raw_fd(descriptor) };
+    loop {
+        // cgroup.procs accepts one PID command per write.
+        // SAFETY: command remains alive and readable for the duration of write.
+        let written = unsafe {
+            libc::write(file.as_raw_fd(), command.as_ptr().cast(), command.len())
+        };
+        if written < 0 {
+            let source = io::Error::last_os_error();
+            if source.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(CgroupProcessPlacementError::Io { path, source });
+        }
+        if written as usize != command.len() {
+            return Err(CgroupProcessPlacementError::Io {
+                path,
+                source: io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "cgroup.procs accepted only a partial PID command",
+                ),
+            });
+        }
+        break;
+    }
+
+    let members = read_control_text(cgroup_directory, "cgroup.procs")
+        .map_err(CgroupProcessPlacementError::Readback)?;
+    let process_ids = parse_cgroup_process_ids(&members)
+        .map_err(CgroupProcessPlacementError::Readback)?;
+    if !process_ids.contains(&process_id) {
+        return Err(CgroupProcessPlacementError::NotPresent(process_id));
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+pub(crate) enum CgroupProcessPlacementError {
+    NotCgroup2,
+    InvalidProcessId,
+    Io { path: PathBuf, source: io::Error },
+    Readback(CgroupControllerReadinessError),
+    NotPresent(u32),
+}
+
+impl std::fmt::Display for CgroupProcessPlacementError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotCgroup2 => formatter.write_str("process placement target is not cgroup v2"),
+            Self::InvalidProcessId => formatter.write_str("process ID must be non-zero"),
+            Self::Io { path, source } => {
+                write!(formatter, "placing process via {}: {source}", path.display())
+            }
+            Self::Readback(source) => write!(formatter, "verifying cgroup process placement: {source}"),
+            Self::NotPresent(pid) => write!(formatter, "process {pid} is absent from cgroup.procs after placement"),
+        }
+    }
+}
+
+impl std::error::Error for CgroupProcessPlacementError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            Self::Readback(source) => Some(source),
+            _ => None,
+        }
+    }
+}
+
 fn parse_cgroup_controller_readiness(
     cgroup_type: &str,
     process_list: &str,
@@ -533,13 +651,7 @@ fn parse_cgroup_controller_readiness(
     if !matches!(cgroup_type, "domain" | "domain threaded" | "threaded") {
         return Err(CgroupControllerReadinessError::InvalidCgroupType(cgroup_type.to_owned()));
     }
-    let mut process_count = 0usize;
-    for line in process_list.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        match line.parse::<u32>() {
-            Ok(pid) if pid > 0 => process_count += 1,
-            _ => return Err(CgroupControllerReadinessError::InvalidProcessId(line.to_owned())),
-        }
-    }
+    let process_count = parse_cgroup_process_ids(process_list)?.len();
 
     Ok(CgroupControllerReadiness {
         cgroup_type: cgroup_type.to_owned(),
@@ -547,6 +659,21 @@ fn parse_cgroup_controller_readiness(
         available_controllers: available.split_whitespace().map(str::to_owned).collect(),
         enabled_for_children: enabled.split_whitespace().map(str::to_owned).collect(),
     })
+}
+
+fn parse_cgroup_process_ids(
+    process_list: &str,
+) -> Result<BTreeSet<u32>, CgroupControllerReadinessError> {
+    let mut process_ids = BTreeSet::new();
+    for line in process_list.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        match line.parse::<u32>() {
+            Ok(pid) if pid > 0 => {
+                process_ids.insert(pid);
+            }
+            _ => return Err(CgroupControllerReadinessError::InvalidProcessId(line.to_owned())),
+        }
+    }
+    Ok(process_ids)
 }
 
 fn read_control_text(
