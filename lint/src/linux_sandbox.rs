@@ -2443,10 +2443,10 @@ mod tests {
         // SAFETY: handle owns this descriptor and the test restores its flags.
         let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
         assert!(flags >= 0);
-        assert_eq!(
-            unsafe { libc::fcntl(descriptor, libc::F_SETFD, flags & !libc::FD_CLOEXEC) },
-            0
-        );
+        // SAFETY: handle owns the descriptor; only FD_CLOEXEC is changed.
+        let clear_result =
+            unsafe { libc::fcntl(descriptor, libc::F_SETFD, flags & !libc::FD_CLOEXEC) };
+        assert_eq!(clear_result, 0);
 
         assert!(matches!(
             validate_inherited_directories(std::slice::from_ref(&handle)),
@@ -2454,10 +2454,9 @@ mod tests {
         ));
 
         // SAFETY: handle still owns the descriptor; restore the original flags.
-        assert_eq!(
-            unsafe { libc::fcntl(descriptor, libc::F_SETFD, flags) },
-            0
-        );
+        // SAFETY: handle still owns the descriptor; restore the original flags.
+        let restore_result = unsafe { libc::fcntl(descriptor, libc::F_SETFD, flags) };
+        assert_eq!(restore_result, 0);
     }
 
     #[test]
