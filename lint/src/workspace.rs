@@ -732,6 +732,32 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn opened_directory_handles_are_close_on_exec() {
+        use std::os::fd::AsRawFd;
+
+        let directory = tempfile::tempdir().unwrap();
+        fs::create_dir(directory.path().join("source")).unwrap();
+        let workspace = Workspace::open(directory.path()).unwrap();
+        let handle = workspace
+            .open_unix_directory_relative(Path::new("source"))
+            .unwrap();
+
+        // SAFETY: handle owns a live descriptor for the duration of this call.
+        let flags = unsafe { libc::fcntl(handle.as_raw_fd(), libc::F_GETFD) };
+        assert!(
+            flags >= 0,
+            "F_GETFD failed: {}",
+            io::Error::last_os_error()
+        );
+        assert_ne!(
+            flags & libc::FD_CLOEXEC,
+            0,
+            "workspace directory handles must not leak across exec"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn refuses_symlink_components() {
         use std::os::unix::fs::symlink;
 
