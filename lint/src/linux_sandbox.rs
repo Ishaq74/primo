@@ -1059,16 +1059,22 @@ fn cleanup_bootstrap_failure(
     }
 }
 
-/// Spawn Bubblewrap with its exec barrier closed, place its PID in the target
-/// cgroup, verify membership, and only then release the barrier.
+/// Spawn Bubblewrap behind its two barriers and place both its monitor and
+/// sandbox child in the target cgroup before allowing setup or payload execution.
 ///
 /// The executable must be a trusted Bubblewrap binary. The mount plan owns
-/// every source handle and generates the matching `--bind-fd` arguments and
-/// descriptor allowlist together. This function owns `--block-fd 0` and
-/// refuses caller-supplied block-fd or bind-fd options. Only the plan's source
-/// descriptors are made inheritable in the child.
-/// On every failure after spawn, the blocked launcher is killed and waited
-/// before its pipe is closed.
+/// every source handle and generates the matching bind-fd arguments and
+/// descriptor allowlist together. This function owns info-fd, userns-block-fd,
+/// and block-fd; it requires --unshare-user and an explicit -- command
+/// separator, and refuses caller-supplied bootstrap or host-mount options.
+/// Only the plan's source handles and the two bootstrap descriptors are made
+/// inheritable in the Bubblewrap process. The monitor also receives a
+/// parent-death signal; --die-with-parent ties the sandbox child to the monitor.
+///
+/// The parent releases userns-block-fd only after both PIDs are in the cgroup.
+/// It then waits until the sandbox child is actually blocked in the post-setup
+/// block-fd read, verifies the final mount namespace, and only then releases
+/// the payload. Any failure after spawn triggers cgroup teardown and reaping.
 pub(crate) fn spawn_blocked_bubblewrap(
     executable: &Path,
     mount_plan: &MountPlan,
