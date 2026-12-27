@@ -173,7 +173,6 @@ pub(crate) enum CgroupProbeError {
     CgroupPathOutsideMount,
     InvalidCgroupPath,
     InvalidMountInfo,
-    InvalidProcessSyscall,
 }
 
 impl std::fmt::Display for CgroupProbeError {
@@ -198,7 +197,6 @@ impl std::fmt::Display for CgroupProbeError {
                 formatter.write_str("the process cgroup path is not a normalized absolute path")
             }
             Self::InvalidMountInfo => formatter.write_str("invalid /proc mountinfo entry"),
-            Self::InvalidProcessSyscall => formatter.write_str("invalid /proc process syscall entry"),
         }
     }
 }
@@ -2453,6 +2451,21 @@ mod tests {
             verify_mountinfo_layout(&wrong_access, &plan),
             Err(CgroupBlockedLaunchError::MountAccessMismatch { .. })
         ));
+    }
+
+    #[test]
+    fn barrier_probe_recognizes_only_read_from_fd_zero() {
+        let read_syscall = libc::SYS_read as u64;
+        assert!(is_blocked_on_bubblewrap_barrier(&format!(
+            "{read_syscall} 0x0 0x1 0x2"
+        )));
+        assert!(is_blocked_on_bubblewrap_barrier(&format!(
+            "0x{read_syscall:x} 0 0x1 0x2"
+        )));
+        assert!(!is_blocked_on_bubblewrap_barrier(&format!(
+            "{read_syscall} 0x3 0x1 0x2"
+        )));
+        assert!(!is_blocked_on_bubblewrap_barrier("running"));
     }
 
     #[test]
