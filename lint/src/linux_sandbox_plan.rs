@@ -1,9 +1,9 @@
 //! Validated, deterministic mount inputs for the Linux sandbox.
 //!
-//! This module deliberately does not launch Bubblewrap. It establishes the
-//! filesystem-plan boundary first; a runtime backend must still pin/verify
-//! sources and enforce namespaces, network, process and resource controls
-//! before it may advertise any sandbox capability.
+//! This module owns pinned source directory handles and constructs the matching
+//! Bubblewrap bind-fd arguments. It does not launch Bubblewrap or enforce
+//! namespaces, network, process and resource controls; those remain mandatory
+//! before the backend may advertise any sandbox capability.
 
 use std::{
     ffi::OsString,
@@ -71,10 +71,9 @@ pub(crate) struct MountPlan {
 impl MountPlan {
     /// Add one directory bind after validating its source and sandbox target.
     ///
-    /// Sources are canonicalized once so the plan never retains caller-relative
-    /// spellings. Every path component is inspected without following a final
-    /// symlink; this rejects symlinked ancestors too. This is still not race-free
-    /// pinning: the backend must prevent replacement before mount activation.
+    /// Sources are canonicalized and opened without following symlinks. The
+    /// plan retains the opened directory object, so later path replacement
+    /// cannot retarget the source passed to Bubblewrap.
     pub(crate) fn add(
         &mut self,
         source: &Path,
@@ -302,7 +301,12 @@ fn is_clean_destination(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::symlink};
+    use std::{
+        ffi::OsStr,
+        fs,
+        io::Read,
+        os::{fd::AsRawFd, unix::fs::symlink},
+    };
 
     #[test]
     fn stores_canonical_sources_in_stable_destination_order() {
@@ -327,6 +331,73 @@ mod tests {
             fs::canonicalize(first.path()).unwrap()
         );
         assert_eq!(plan.mounts()[0].access(), MountAccess::ReadOnly);
+    }
+
+    #[test]
+    fn pinned_source_survives_path_replacement_and_arguments_use_its_fd() {
+        let parent = tempfile::tempdir().unwrap();
+        let source = parent.path().join("source");
+        let renamed_source = parent.path().join("pinned-source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("marker"), "original").unwrap();
+
+        let mut plan = MountPlan::default();
+        plan.add(&source, Path::new("/workspace"), MountAccess::ReadOnly)
+            .unwrap();
+
+        fs::rename(&source, &renamed_source).unwrap();
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("marker"), "replacement").unwrap();
+
+        let mut marker = Workspace::open_unix_child(
+            plan.mounts()[0].source_handle(),
+            OsStr::new("marker"),
+            false,
+        )
+        .unwrap();
+        let mut contents = String::new();
+        marker.read_to_string(&mut contents).unwrap();
+        assert_eq!(contents, "original");
+        assert_eq!(
+            fs::read_to_string(source.join("marker")).unwrap(),
+            "replacement"
+        );
+
+        let (arguments, handles) = plan.bubblewrap_arguments();
+        assert_eq!(arguments[0], OsString::from("--ro-bind-fd"));
+        assert_eq!(
+            arguments[1],
+            OsString::from(handles[0].as_raw_fd().to_string())
+        );
+        assert_eq!(arguments[2], OsString::from("/workspace"));
+    }
+
+    #[test]
+    fn pinned_workspace_handle_must_still_match_its_source_path() {
+        let parent = tempfile::tempdir().unwrap();
+        let source = parent.path().join("workspace");
+        let renamed_source = parent.path().join("pinned-workspace");
+        fs::create_dir(&source).unwrap();
+
+        let workspace = Workspace::open(&source).unwrap();
+        let source_path = workspace.canonical_root_path().to_path_buf();
+        let handle = workspace
+            .open_unix_directory_relative(Path::new(""))
+            .unwrap();
+
+        fs::rename(&source, &renamed_source).unwrap();
+        fs::create_dir(&source).unwrap();
+
+        let mut plan = MountPlan::default();
+        assert!(matches!(
+            plan.add_pinned(
+                &source_path,
+                handle,
+                Path::new("/workspace"),
+                MountAccess::ReadOnly
+            ),
+            Err(MountPlanError::SourceUnavailable(_))
+        ));
     }
 
     #[test]
