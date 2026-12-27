@@ -990,11 +990,9 @@ fn terminate_bootstrap_processes(
         }
     }
 
+    let _ = child.kill();
     let cgroup_result =
         kill_cgroup_processes_and_wait(cgroup_directory, Duration::from_secs(5));
-    if cgroup_result.is_err() {
-        let _ = child.kill();
-    }
     child.wait().map_err(|source| CgroupKillError::Io {
         path: PathBuf::from("waitpid"),
         source,
