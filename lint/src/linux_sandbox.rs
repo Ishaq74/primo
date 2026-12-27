@@ -1122,6 +1122,18 @@ pub(crate) fn spawn_blocked_bubblewrap(
     {
         return Err(CgroupBlockedLaunchError::MissingUserNamespace);
     }
+    if !bubblewrap_options
+        .iter()
+        .any(|argument| argument == std::ffi::OsStr::new("--unshare-pid"))
+    {
+        return Err(CgroupBlockedLaunchError::MissingPidNamespace);
+    }
+    if bubblewrap_options.iter().any(|argument| {
+        argument == std::ffi::OsStr::new("--proc")
+            || argument.to_string_lossy().starts_with("--proc=")
+    }) {
+        return Err(CgroupBlockedLaunchError::CallerOwnsProcMount);
+    }
     if bubblewrap_options.iter().any(|argument| {
         argument == std::ffi::OsStr::new("--info-fd")
             || argument.to_string_lossy().starts_with("--info-fd=")
@@ -1180,6 +1192,14 @@ pub(crate) fn spawn_blocked_bubblewrap(
         return Err(CgroupBlockedLaunchError::CallerOwnsMounts);
     }
 
+    if let Some(mount) = mount_plan.mounts().iter().find(|mount| {
+        mount.destination() == Path::new("/proc")
+            || mount.destination().starts_with("/proc")
+    }) {
+        return Err(CgroupBlockedLaunchError::ReservedMountDestination(
+            mount.destination().to_path_buf(),
+        ));
+    }
     ensure_mount_sources_have_no_submounts(mount_plan)?;
     validate_sandbox_cgroup(cgroup_directory)
         .map_err(CgroupBlockedLaunchError::TeardownUnavailable)?;
@@ -1215,6 +1235,8 @@ pub(crate) fn spawn_blocked_bubblewrap(
         userns_block_fd.to_string().into(),
         std::ffi::OsString::from("--block-fd"),
         std::ffi::OsString::from("0"),
+        std::ffi::OsString::from("--proc"),
+        std::ffi::OsString::from("/proc"),
     ];
     if !bubblewrap_options
         .iter()
@@ -1653,6 +1675,8 @@ pub(crate) enum CgroupBlockedLaunchError {
     MissingCommandSeparator,
     MissingCommand,
     MissingUserNamespace,
+    MissingPidNamespace,
+    CallerOwnsProcMount,
     CallerOwnsInfoFd,
     CallerOwnsUsernsBlockFd,
     CallerOwnsBlockFd,
@@ -1673,6 +1697,7 @@ pub(crate) enum CgroupBlockedLaunchError {
     },
     MountDestinationMissing(PathBuf),
     MountDestinationAmbiguous(PathBuf),
+    ReservedMountDestination(PathBuf),
     MountAccessMismatch {
         destination: PathBuf,
         expected: MountAccess,
@@ -1717,6 +1742,8 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
             Self::MissingCommandSeparator => formatter.write_str("Bubblewrap arguments must contain an explicit -- command separator"),
             Self::MissingCommand => formatter.write_str("Bubblewrap command is missing after the -- separator"),
             Self::MissingUserNamespace => formatter.write_str("Bubblewrap sandbox launch requires --unshare-user"),
+            Self::MissingPidNamespace => formatter.write_str("Bubblewrap sandbox launch requires --unshare-pid"),
+            Self::CallerOwnsProcMount => formatter.write_str("caller must not supply --proc; the launcher owns the isolated procfs mount"),
             Self::CallerOwnsInfoFd => formatter.write_str("caller must not supply --info-fd; the launcher owns it"),
             Self::CallerOwnsUsernsBlockFd => formatter.write_str("caller must not supply --userns-block-fd; the launcher owns it"),
             Self::CallerOwnsBlockFd => formatter.write_str("caller must not supply --block-fd; the launcher owns it"),
