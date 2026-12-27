@@ -2852,9 +2852,11 @@ mod tests {
     fn additional_bootstrap_descriptors_are_inherited_only_by_the_child() {
         use std::os::fd::AsRawFd;
 
-        let (reader, _writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (reader, writer) = std::os::unix::net::UnixStream::pair().unwrap();
         let descriptor = reader.as_raw_fd();
         set_descriptor_close_on_exec(descriptor).unwrap();
+        set_descriptor_close_on_exec(writer.as_raw_fd()).unwrap();
+        drop(writer);
 
         let mut command = Command::new("/bin/sh");
         command
