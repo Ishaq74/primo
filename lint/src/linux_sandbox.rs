@@ -969,6 +969,31 @@ pub(crate) fn spawn_blocked_bubblewrap(
     }) {
         return Err(CgroupBlockedLaunchError::CallerOwnsBindFd);
     }
+    const UNPLANNED_MOUNT_OPTIONS: [&str; 12] = [
+        "--bind",
+        "--ro-bind",
+        "--dev-bind",
+        "--ro-dev-bind",
+        "--bind-try",
+        "--ro-bind-try",
+        "--dev-bind-try",
+        "--ro-dev-bind-try",
+        "--bind-data",
+        "--ro-bind-data",
+        "--file",
+        "--file-data",
+    ];
+    if arguments.iter().any(|argument| {
+        UNPLANNED_MOUNT_OPTIONS.iter().any(|option| {
+            argument == std::ffi::OsStr::new(option)
+                || argument
+                    .to_string_lossy()
+                    .strip_prefix(option)
+                    .is_some_and(|suffix| suffix.starts_with('='))
+        })
+    }) {
+        return Err(CgroupBlockedLaunchError::CallerOwnsMounts);
+    }
 
     let (mut mount_arguments, inherited_directories) = mount_plan.bubblewrap_arguments();
     mount_arguments.extend_from_slice(arguments);
@@ -1337,6 +1362,7 @@ pub(crate) enum CgroupBlockedLaunchError {
     ExecutableMustBeAbsolute,
     CallerOwnsBlockFd,
     CallerOwnsBindFd,
+    CallerOwnsMounts,
     TeardownUnavailable(CgroupKillError),
     InheritedDescriptorReserved(RawFd),
     InheritedDescriptorNotDirectory(RawFd),
@@ -1353,6 +1379,7 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
             Self::ExecutableMustBeAbsolute => formatter.write_str("Bubblewrap executable path must be absolute"),
             Self::CallerOwnsBlockFd => formatter.write_str("caller must not supply --block-fd; the launcher owns it"),
             Self::CallerOwnsBindFd => formatter.write_str("bind-fd options must be generated from the pinned mount plan"),
+            Self::CallerOwnsMounts => formatter.write_str("host source mounts must be generated from the pinned mount plan"),
             Self::TeardownUnavailable(source) => write!(formatter, "safe cgroup teardown is unavailable: {source}"),
             Self::InheritedDescriptorReserved(descriptor) => write!(formatter, "inherited directory descriptor {descriptor} overlaps standard I/O"),
             Self::InheritedDescriptorNotDirectory(descriptor) => write!(formatter, "inherited descriptor {descriptor} does not refer to a directory"),
