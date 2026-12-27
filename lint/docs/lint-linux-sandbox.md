@@ -315,7 +315,9 @@ Si cgroup.kill est absent, le helper retourne explicitement Unsupported : il ne 
 Les tests vérifient le parseur de populated et le refus d'un système de fichiers ordinaire sans écriture. Le comportement positif nécessite encore un cgroup v2 délégué contenant un processus de test ; il faut aussi ajouter le repli sûr pour les noyaux sans cgroup.kill avant de prétendre couvrir toutes les configurations Linux.
 
 
-Durcissement complémentaire : les sous-cgroups créés par create_cgroup_child demandent maintenant le mode 0700 à mkdirat, afin de limiter l'accès au répertoire aux permissions du propriétaire. Cette restriction réduit l'exposition locale des contrôles, sans prétendre isoler le cgroup d'autres processus exécutés sous le même UID.
+Durcissement complémentaire : les sous-cgroups créés par create_cgroup_child demandent le mode 0700 à mkdirat, afin de limiter l'accès au répertoire aux permissions du propriétaire. Cette restriction réduit l'exposition locale des contrôles, sans prétendre isoler le cgroup d'autres processus exécutés sous le même UID.
+
+La création exige aussi que l'appelant contrôle exclusivement le répertoire parent. Après mkdirat, si l'ouverture du nouvel enfant ou sa vérification par fstatfs échoue, le helper tente immédiatement un unlinkat(AT_REMOVEDIR). Il ne supprime jamais récursivement un contenu : si le répertoire n'est plus vide, le nettoyage échoue et l'erreur retournée conserve l'échec initial ainsi que l'échec du rollback. ENOENT est traité comme un enfant déjà disparu. Deux tests couvrent le retrait d'un enfant vide et la préservation d'un enfant devenu non vide. Ils testent le mécanisme de rollback sur un système de fichiers ordinaire, pas la création réelle d'un cgroup v2.
 
 
 ### Séparation du superviseur et du parent délégué
