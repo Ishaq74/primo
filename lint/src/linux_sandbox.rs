@@ -3818,7 +3818,7 @@ mod tests {
     }
 
     #[test]
-    fn blocked_launcher_is_killed_without_release_when_cgroup_placement_fails() {
+    fn blocked_launcher_rejects_non_cgroup2_before_starting_any_executable() {
         use std::os::unix::fs::PermissionsExt;
 
         let directory = tempdir().unwrap();
@@ -3850,7 +3850,7 @@ mod tests {
                 CgroupKillError::NotCgroup2
             ))
         ));
-        assert!(!marker.exists(), "payload must not pass the closed barrier");
+        assert!(!marker.exists(), "fake Bubblewrap must not run before cgroup validation");
     }
 
     #[test]
