@@ -329,3 +329,6 @@ Cette fonction ne résout pas elle-même la confiance dans le binaire : le chemi
 
 
 Précondition de nettoyage renforcée : avant même de démarrer Bubblewrap, spawn_blocked_bubblewrap vérifie que le descripteur cible est bien sur cgroup v2 et que cgroup.kill peut être ouvert en écriture sans suivre de lien symbolique. Si le contrôle est absent ou inaccessible, le lancement est refusé avant spawn. Cela évite de démarrer une charge dont le backend ne pourrait pas garantir le mécanisme de terminaison de l'arbre. Cette vérification reste un préflight : les permissions et l'état du cgroup peuvent changer ensuite, donc l'appelant doit encore traiter tout échec réel de kill comme un nettoyage non confirmé.
+
+
+Correction de construction des arguments : --block-fd 0 est désormais placé au tout début de la ligne de commande Bubblewrap, avant tous les arguments fournis par le backend. Cela fonctionne aussi lorsque la commande Bubblewrap ne contient pas de séparateur explicite -- ; l'option ne risque donc pas d'être interprétée comme un argument de la commande invitée.
