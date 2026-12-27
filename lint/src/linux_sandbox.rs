@@ -452,32 +452,6 @@ pub(crate) fn create_cgroup_child(
     }
 
     // SAFETY: openat returned a new descriptor, transferred exactly once.
-    let child = unsafe { File::from_raw_fd(descriptor) };
-    let mut opened_stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-    let mut named_stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: fstat/fstatat initialize their output structures on success.
-    if unsafe { libc::fstat(child.as_raw_fd(), opened_stat.as_mut_ptr()) } != 0
-        || unsafe {
-            libc::fstatat(
-                parent.as_raw_fd(),
-                name.0.as_ptr(),
-                named_stat.as_mut_ptr(),
-                libc::AT_SYMLINK_NOFOLLOW,
-            )
-        } != 0
-    {
-        return Err(CgroupChildRemoveError::Io {
-            path: PathBuf::from(name.0.to_string_lossy().as_ref()),
-            source: io::Error::last_os_error(),
-        });
-    }
-    // SAFETY: both stat calls succeeded and initialized their structures.
-    let opened_stat = unsafe { opened_stat.assume_init() };
-    let named_stat = unsafe { named_stat.assume_init() };
-    if opened_stat.st_dev != named_stat.st_dev || opened_stat.st_ino != named_stat.st_ino {
-        return Err(CgroupChildRemoveError::EntryReplaced);
-    }
-
     let mut child_filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: fstatfs initializes the structure on success.
     if unsafe { libc::fstatfs(child.as_raw_fd(), child_filesystem.as_mut_ptr()) } != 0 {
@@ -552,6 +526,30 @@ pub(crate) fn remove_empty_cgroup_child(
     }
     // SAFETY: openat returned a new descriptor, transferred exactly once.
     let child = unsafe { File::from_raw_fd(descriptor) };
+    let mut opened_stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    let mut named_stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: fstat/fstatat initialize their output structures on success.
+    if unsafe { libc::fstat(child.as_raw_fd(), opened_stat.as_mut_ptr()) } != 0
+        || unsafe {
+            libc::fstatat(
+                parent.as_raw_fd(),
+                name.0.as_ptr(),
+                named_stat.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } != 0
+    {
+        return Err(CgroupChildRemoveError::Io {
+            path: PathBuf::from(name.0.to_string_lossy().as_ref()),
+            source: io::Error::last_os_error(),
+        });
+    }
+    // SAFETY: both stat calls succeeded and initialized their structures.
+    let opened_stat = unsafe { opened_stat.assume_init() };
+    let named_stat = unsafe { named_stat.assume_init() };
+    if opened_stat.st_dev != named_stat.st_dev || opened_stat.st_ino != named_stat.st_ino {
+        return Err(CgroupChildRemoveError::EntryReplaced);
+    }
     let mut child_filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: fstatfs initializes the structure on success.
     if unsafe { libc::fstatfs(child.as_raw_fd(), child_filesystem.as_mut_ptr()) } != 0 {
