@@ -123,6 +123,18 @@ following attacker-controlled path components, retain ownership through
 setup/verification/teardown, and never treat a path-only lookup as proof of
 cgroup identity.
 
+The acquisition primitive is now also specified in code:
+`open_cgroup_directory` takes a retained filesystem-root descriptor and
+resolves the mount point plus process cgroup path with Linux `openat2`,
+using `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, and
+`RESOLVE_NO_MAGICLINKS`. It refuses paths outside the discovered mount and
+checks the opened directory's filesystem type against the cgroup v2 magic
+value before returning the handle. Kernels without `openat2` support, or
+filesystems that are not cgroup v2, fail closed. The caller must still supply
+a trustworthy root descriptor and retain the returned handle throughout the
+cgroup lifecycle. The primitive does not create child cgroups, write
+controllers, or place processes.
+
 This probe is deliberately read-only. It does **not** test whether the process
 can create a child cgroup, write controller settings, or enforce a limit; file
 existence and controller visibility are not evidence of delegation. In
