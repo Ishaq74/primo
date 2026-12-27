@@ -789,14 +789,6 @@ pub(crate) fn probe_cgroup_controller_readiness(
     parse_cgroup_controller_readiness(&cgroup_type, &process_list, &available, &enabled)
 }
 
-/// Enable the resource controllers for child cgroups after a fresh preflight.
-///
-/// Each missing controller is written as one complete cgroup command.
-/// Controllers enabled by this call are tracked separately from controllers
-/// that were already enabled. On a later write or verification failure, only
-/// this call's successful activations are disabled, in reverse order. A
-/// rollback failure is reported alongside the original failure. The kernel
-/// rechecks the no-internal-process rule for every write.
 /// Owns only the controller activations performed by one setup operation.
 ///
 /// Release is explicit and fallible: callers must first empty/remove their
@@ -817,6 +809,14 @@ impl CgroupControllerLease {
     }
 }
 
+/// Enable the resource controllers for child cgroups after a fresh preflight.
+///
+/// Each missing controller is written as one complete cgroup command.
+/// Controllers enabled by this call are tracked separately from controllers
+/// that were already enabled. On a later write or verification failure, only
+/// this call's successful activations are disabled, in reverse order. A
+/// rollback failure is reported alongside the original failure. The kernel
+/// rechecks the no-internal-process rule for every write.
 pub(crate) fn enable_required_cgroup_controllers(
     parent: &File,
 ) -> Result<CgroupControllerLease, CgroupControllerActivationError> {
