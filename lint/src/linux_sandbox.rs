@@ -5,7 +5,7 @@
 //! limits. Those properties require a separate guarded setup and read-back
 //! phase before any untrusted process is allowed to execute.
 
-use crate::linux_sandbox_plan::MountPlan;
+use crate::linux_sandbox_plan::{MountAccess, MountPlan};
 use std::{
     collections::BTreeSet,
     fs,
@@ -1390,6 +1390,12 @@ pub(crate) enum CgroupBlockedLaunchError {
         mount_points: Vec<PathBuf>,
     },
     MountDestinationMissing(PathBuf),
+    MountDestinationAmbiguous(PathBuf),
+    MountAccessMismatch {
+        destination: PathBuf,
+        expected: MountAccess,
+        actual: String,
+    },
     NestedSandboxMounts {
         destination: PathBuf,
         mount_points: Vec<PathBuf>,
@@ -1432,6 +1438,18 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
                 formatter,
                 "Bubblewrap did not mount the planned destination {}",
                 destination.display()
+            ),
+            Self::MountDestinationAmbiguous(destination) => write!(
+                formatter,
+                "Bubblewrap mounted the planned destination {} more than once",
+                destination.display()
+            ),
+            Self::MountAccessMismatch { destination, expected, actual } => write!(
+                formatter,
+                "Bubblewrap mount {} has options {}, expected {:?} access",
+                destination.display(),
+                actual,
+                expected
             ),
             Self::NestedSandboxMounts { destination, mount_points } => write!(
                 formatter,
@@ -2081,32 +2099,41 @@ fn find_unified_cgroup(contents: &str) -> Option<PathBuf> {
     })
 }
 
-fn parse_mount_points(contents: &str) -> Result<Vec<PathBuf>, CgroupProbeError> {
+#[derive(Debug)]
+struct MountInfoEntry {
+    mount_point: PathBuf,
+    mount_options: String,
+}
+
+fn parse_mountinfo_entries(contents: &str) -> Result<Vec<MountInfoEntry>, CgroupProbeError> {
     if contents.is_empty() {
         return Err(CgroupProbeError::InvalidMountInfo);
     }
 
-    let mut mount_points = Vec::new();
+    let mut entries = Vec::new();
     for line in contents.lines() {
         let (before_separator, _) = line
             .split_once(" - ")
             .ok_or(CgroupProbeError::InvalidMountInfo)?;
         let fields: Vec<_> = before_separator.split_whitespace().collect();
-        if fields.len() < 5 {
+        if fields.len() < 6 {
             return Err(CgroupProbeError::InvalidMountInfo);
         }
 
         let mount_point = PathBuf::from(unescape_mount_field(fields[4]));
-        if !is_normalized_absolute_path(&mount_point) {
+        if !is_normalized_absolute_path(&mount_point) || fields[5].is_empty() {
             return Err(CgroupProbeError::InvalidMountInfo);
         }
-        mount_points.push(mount_point);
+        entries.push(MountInfoEntry {
+            mount_point,
+            mount_options: fields[5].to_owned(),
+        });
     }
 
-    if mount_points.is_empty() {
+    if entries.is_empty() {
         return Err(CgroupProbeError::InvalidMountInfo);
     }
-    Ok(mount_points)
+    Ok(entries)
 }
 
 fn find_nested_mount_points(
@@ -2117,8 +2144,9 @@ fn find_nested_mount_points(
         return Err(CgroupProbeError::InvalidMountInfo);
     }
 
-    Ok(parse_mount_points(contents)?
+    Ok(parse_mountinfo_entries(contents)?
         .into_iter()
+        .map(|entry| entry.mount_point)
         .filter(|mount_point| mount_point != source && mount_point.starts_with(source))
         .collect())
 }
@@ -2161,19 +2189,30 @@ fn verify_child_mount_plan(
     let mountinfo_path = PathBuf::from(format!("/proc/{child_pid}/mountinfo"));
     let mountinfo = read_to_string(&mountinfo_path)
         .map_err(CgroupBlockedLaunchError::MountInfoProbe)?;
-    let mount_points =
-        parse_mount_points(&mountinfo).map_err(CgroupBlockedLaunchError::MountInfoProbe)?;
+    let entries =
+        parse_mountinfo_entries(&mountinfo).map_err(CgroupBlockedLaunchError::MountInfoProbe)?;
 
     for mount in mount_plan.mounts() {
         let destination = mount.destination();
-        if !mount_points.iter().any(|point| point == destination) {
+        let target_entries = entries
+            .iter()
+            .filter(|entry| &entry.mount_point == destination)
+            .collect::<Vec<_>>();
+        if target_entries.is_empty() {
             return Err(CgroupBlockedLaunchError::MountDestinationMissing(
                 destination.to_path_buf(),
             ));
         }
+        if target_entries.len() != 1 {
+            return Err(CgroupBlockedLaunchError::MountDestinationAmbiguous(
+                destination.to_path_buf(),
+            ));
+        }
+        let target_entry = target_entries[0];
 
-        let nested = mount_points
+        let nested = entries
             .iter()
+            .map(|entry| &entry.mount_point)
             .filter(|point| *point != destination && point.starts_with(destination))
             .cloned()
             .collect::<Vec<_>>();
@@ -2181,6 +2220,26 @@ fn verify_child_mount_plan(
             return Err(CgroupBlockedLaunchError::NestedSandboxMounts {
                 destination: destination.to_path_buf(),
                 mount_points: nested,
+            });
+        }
+
+        let is_read_only = target_entry
+            .mount_options
+            .split(',')
+            .any(|option| option == "ro");
+        let is_read_write = target_entry
+            .mount_options
+            .split(',')
+            .any(|option| option == "rw");
+        let access_matches = match mount.access() {
+            MountAccess::ReadOnly => is_read_only && !is_read_write,
+            MountAccess::ReadWrite => is_read_write && !is_read_only,
+        };
+        if !access_matches {
+            return Err(CgroupBlockedLaunchError::MountAccessMismatch {
+                destination: destination.to_path_buf(),
+                expected: mount.access(),
+                actual: target_entry.mount_options.clone(),
             });
         }
 
