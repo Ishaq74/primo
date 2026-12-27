@@ -841,6 +841,9 @@ fn validate_inherited_directories(
 /// The executable must be a trusted Bubblewrap binary. Caller arguments are
 /// inserted before every caller argument; this function owns --block-fd 0 and
 /// refuses caller-supplied block-fd options to avoid ambiguous barrier setup.
+/// `inherited_directories` must contain the exact handles referenced by any
+/// `--bind-fd`/`--ro-bind-fd` arguments, and their owners must remain alive
+/// through this call. Only these descriptors are made inheritable in the child.
 /// On every failure after spawn, the blocked launcher is killed and waited
 /// before its pipe is closed.
 pub(crate) fn spawn_blocked_bubblewrap(
