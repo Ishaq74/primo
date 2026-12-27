@@ -11,7 +11,10 @@ use std::{
     fs,
     fs::File,
     io::{self, Read, Write},
-    os::fd::{AsRawFd, FromRawFd, RawFd},
+    os::{
+        fd::{AsRawFd, FromRawFd, RawFd},
+        unix::fs::MetadataExt,
+    },
     path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -2073,8 +2076,21 @@ fn path_for_directory_handle(directory: &File) -> Result<PathBuf, CgroupProbeErr
         path: proc_path,
         source,
     })?;
-    if !is_normalized_absolute_path(&resolved)
-        || resolved.to_string_lossy().ends_with(" (deleted)")
+    if !is_normalized_absolute_path(&resolved) {
+        return Err(CgroupProbeError::InvalidMountInfo);
+    }
+    let path_metadata = fs::metadata(&resolved).map_err(|source| CgroupProbeError::Io {
+        path: resolved.clone(),
+        source,
+    })?;
+    let handle_metadata = directory
+        .metadata()
+        .map_err(|source| CgroupProbeError::Io {
+            path: proc_path,
+            source,
+        })?;
+    if path_metadata.dev() != handle_metadata.dev()
+        || path_metadata.ino() != handle_metadata.ino()
     {
         return Err(CgroupProbeError::InvalidMountInfo);
     }
