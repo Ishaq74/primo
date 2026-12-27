@@ -1734,6 +1734,11 @@ pub(crate) enum CgroupBlockedLaunchError {
     VersionTimeout,
     VersionCommandFailed(Option<i32>),
     InvalidBubblewrapVersionOutput,
+    WatchdogSpawn(io::Error),
+    WatchdogStatus(io::Error),
+    WatchdogExited(Option<i32>),
+    WatchdogDisarm(io::Error),
+    WatchdogTimeout,
     BubblewrapVersion(BubblewrapVersionError),
     MissingCommandSeparator,
     MissingCommand,
@@ -1800,6 +1805,11 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
             Self::VersionTimeout => formatter.write_str("Bubblewrap --version probe timed out"),
             Self::VersionCommandFailed(code) => write!(formatter, "Bubblewrap --version exited unsuccessfully (status {code:?})"),
             Self::InvalidBubblewrapVersionOutput => formatter.write_str("Bubblewrap --version output is not valid UTF-8"),
+            Self::WatchdogSpawn(source) => write!(formatter, "starting the sandbox cgroup watchdog: {source}"),
+            Self::WatchdogStatus(source) => write!(formatter, "checking the sandbox cgroup watchdog: {source}"),
+            Self::WatchdogExited(code) => write!(formatter, "sandbox cgroup watchdog exited unexpectedly (status {code:?})"),
+            Self::WatchdogDisarm(source) => write!(formatter, "disarming the sandbox cgroup watchdog: {source}"),
+            Self::WatchdogTimeout => formatter.write_str("sandbox cgroup watchdog did not stop after disarm"),
             Self::BubblewrapVersion(source) => write!(formatter, "Bubblewrap version is unsupported: {source}"),
             Self::MissingCommandSeparator => formatter.write_str("Bubblewrap arguments must contain an explicit -- command separator"),
             Self::MissingCommand => formatter.write_str("Bubblewrap command is missing after the -- separator"),
@@ -1877,6 +1887,9 @@ impl std::error::Error for CgroupBlockedLaunchError {
         match self {
             Self::ExecutableOpen { source, .. }
             | Self::VersionProbe(source)
+            | Self::WatchdogSpawn(source)
+            | Self::WatchdogStatus(source)
+            | Self::WatchdogDisarm(source)
             | Self::InvalidInheritedDescriptor { source, .. } => Some(source),
             Self::BubblewrapVersion(source) => Some(source),
             Self::MountInfoProbe(source) | Self::BarrierProbe(source) => Some(source),
