@@ -1997,6 +1997,46 @@ mod tests {
     use std::fs;
     use tempfile::tempdir;
 
+    #[test]
+    fn bubblewrap_fd_mounts_require_version_0_12_or_newer() {
+        let minimum = BubblewrapVersion::parse("bubblewrap 0.12.0").unwrap();
+        assert_eq!(minimum.require_fd_mount_support(), Ok(()));
+
+        let newer = BubblewrapVersion::parse("bubblewrap v0.13.1").unwrap();
+        assert_eq!(newer.require_fd_mount_support(), Ok(()));
+
+        let older = BubblewrapVersion::parse("bubblewrap 0.11.99").unwrap();
+        assert_eq!(
+            older.require_fd_mount_support(),
+            Err(BubblewrapVersionError::UnsupportedVersion {
+                found: older,
+                minimum: BubblewrapVersion::MINIMUM_FD_MOUNT_VERSION,
+            })
+        );
+    }
+
+    #[test]
+    fn bubblewrap_version_parser_rejects_missing_malformed_and_prerelease_versions() {
+        assert_eq!(
+            BubblewrapVersion::parse("Bubblewrap version unavailable"),
+            Err(BubblewrapVersionError::MissingVersion)
+        );
+        assert_eq!(
+            BubblewrapVersion::parse("bubblewrap 0.12"),
+            Err(BubblewrapVersionError::InvalidVersion)
+        );
+        assert_eq!(
+            BubblewrapVersion::parse("bubblewrap 0.12.0-rc1"),
+            Err(BubblewrapVersionError::InvalidVersion)
+        );
+        assert_eq!(
+            BubblewrapVersion::parse("bubblewrap 0.12.0+package.2")
+                .unwrap()
+                .require_fd_mount_support(),
+            Ok(())
+        );
+    }
+
     fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let temp = tempdir().unwrap();
         let proc_root = temp.path().join("proc");
