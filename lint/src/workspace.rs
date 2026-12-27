@@ -172,8 +172,13 @@ impl Workspace {
         Ok(directory)
     }
 
+    /// Returns the canonical filesystem location of the pinned workspace root.
+    ///
+    /// Keep this distinct from the caller's input spelling: ancestor discovery
+    /// must follow the actual directory hierarchy, even when an ancestor of the
+    /// supplied path was reached through a symlink.
     pub(crate) fn root_path(&self) -> &Path {
-        &self.input_root
+        &self.root
     }
 
     #[cfg(unix)]
@@ -397,8 +402,7 @@ impl Workspace {
     /// Symlinks and special files are deliberately treated as absent. Unix
     /// metadata is obtained relative to the pinned directory handle, never by
     /// resolving the candidate through the process working directory.
-    pub(crate) fn exists(&self, path: &Path) -> io::Result<bool> {
-        self.entry_kind(path).map(|kind| kind.is_some())
+    pub(crate) fn exists(&self, path: &Path) -> io::Result<bool> {        self.entry_kind(path).map(|kind| kind.is_some())
     }
 
     /// Returns whether a real, non-symlink directory exists at a workspace path.
@@ -797,8 +801,7 @@ impl Workspace {
             Err(error) => {
                 return Err(cleanup_temporary_after_error(
                     &directory,
-                    &temporary_name,
-                    &temporary,
+                    &temporary_name,                    &temporary,
                     error,
                 ));
             }
@@ -1197,8 +1200,7 @@ mod tests {
 
         let error = cleanup_temporary_after_error(
             &parent,
-            &name,
-            &opened,
+            &name,            &opened,
             io::Error::new(io::ErrorKind::Other, "primary failure"),
         );
 
@@ -1275,6 +1277,23 @@ mod tests {
         let source = workspace.read_to_string(Path::new("src/lib.rs")).unwrap();
 
         assert_eq!(source, "pub fn ok() {}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn root_path_uses_canonical_location_when_parent_is_symlinked() {
+        use std::os::unix::fs::symlink;
+
+        let parent = tempfile::tempdir().unwrap();
+        let real_parent = parent.path().join("real-parent");
+        let alias = parent.path().join("parent-alias");
+        let root = real_parent.join("project");
+        fs::create_dir_all(&root).unwrap();
+        symlink(&real_parent, &alias).unwrap();
+
+        let workspace = Workspace::open(&alias.join("project")).unwrap();
+
+        assert_eq!(workspace.root_path(), root);
     }
 
     #[cfg(unix)]
