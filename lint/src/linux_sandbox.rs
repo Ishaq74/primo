@@ -555,7 +555,7 @@ pub(crate) fn place_blocked_process_in_cgroup(
     let path = PathBuf::from("cgroup.procs");
     let control = std::ffi::CString::new("cgroup.procs")
         .expect("static control name contains no NUL");
-    let command = format!("{process_id}\\n");
+    let command = format!("{process_id}\n");
     // SAFETY: directory is borrowed and the fixed control name is NUL-terminated.
     // O_NOFOLLOW prevents a symlink from redirecting the membership write.
     let descriptor = unsafe {
