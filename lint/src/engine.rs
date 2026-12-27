@@ -831,6 +831,23 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "# Title\n");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_directory_target_is_not_accepted_as_workspace_root() {
+        use std::os::unix::fs::symlink;
+
+        let parent = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("README.md"), "# Outside\\n").unwrap();
+        let alias = parent.path().join("project-link");
+        symlink(outside.path(), &alias).unwrap();
+
+        assert!(matches!(
+            LintEngine::new().run(LintRequest::new(&alias)),
+            Err(LintError::InvalidTarget(_))
+        ));
+    }
+
     #[test]
     fn conflicting_fix_and_diff_options_are_rejected() {
         let directory = tempfile::tempdir().unwrap();
