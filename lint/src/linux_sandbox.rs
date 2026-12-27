@@ -1478,12 +1478,12 @@ mod tests {
 
     #[test]
     fn cgroup_process_list_parser_returns_pids_and_rejects_invalid_entries() {
-        let pids = parse_cgroup_process_ids("123\\n456\\n").unwrap();
+        let pids = parse_cgroup_process_ids("123\n456\n").unwrap();
         assert_eq!(pids.len(), 2);
         assert!(pids.contains(&123));
         assert!(pids.contains(&456));
         assert!(matches!(
-            parse_cgroup_process_ids("123\\n0\\n"),
+            parse_cgroup_process_ids("123\n0\n"),
             Err(CgroupControllerReadinessError::InvalidProcessId(_))
         ));
     }
