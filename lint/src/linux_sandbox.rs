@@ -983,26 +983,6 @@ fn configure_inherited_descriptors(
     Ok(())
 }
 
-fn configure_parent_death_signal(command: &mut Command) {
-    use std::os::unix::process::CommandExt;
-
-    let expected_parent = unsafe { libc::getpid() };
-    // SAFETY: this pre-exec closure performs only async-signal-safe syscalls.
-    // The parent PID check closes the race where the parent exits immediately
-    // before PR_SET_PDEATHSIG is installed.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            if libc::getppid() != expected_parent {
-                return Err(io::Error::from_raw_os_error(libc::EPIPE));
-            }
-            Ok(())
-        });
-    }
-}
-
 fn validate_inherited_directories(
     directories: &[&File],
 ) -> Result<Vec<RawFd>, CgroupBlockedLaunchError> {
@@ -1258,7 +1238,6 @@ pub(crate) fn spawn_blocked_bubblewrap(
         &inherited_directories,
         &[info_fd, userns_block_fd],
     )?;
-    configure_parent_death_signal(&mut command);
 
     let mut child = command.spawn().map_err(CgroupBlockedLaunchError::Spawn)?;
     drop(info_writer);
@@ -1727,7 +1706,7 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
             Self::ExecutableMustBeAbsolute => formatter.write_str("Bubblewrap executable path must be absolute"),
             Self::ExecutableOpen { path, source } => write!(formatter, "opening trusted Bubblewrap executable {}: {source}", path.display()),
             Self::ExecutableDescriptorReserved(descriptor) => write!(formatter, "Bubblewrap executable descriptor {descriptor} overlaps standard I/O"),
-            Self::ExecutableNotTrusted(path) => write!(formatter, "Bubblewrap executable {} must be root-owned, regular, executable, non-setid, without file capabilities and not group/world-writable", path.display()),
+            Self::ExecutableNotTrusted(path) => write!(formatter, "Bubblewrap executable {} must be root-owned, regular, executable and not group/world-writable", path.display()),
             Self::VersionProbe(source) => write!(formatter, "probing Bubblewrap version: {source}"),
             Self::VersionOutputTooLarge => formatter.write_str("Bubblewrap --version output exceeded its size limit"),
             Self::VersionTimeout => formatter.write_str("Bubblewrap --version probe timed out"),
@@ -2554,36 +2533,11 @@ fn open_trusted_bubblewrap(executable: &Path) -> Result<File, CgroupBlockedLaunc
     if !metadata.file_type().is_file()
         || metadata.uid() != 0
         || mode & 0o022 != 0
-        || mode & 0o6000 != 0
         || mode & 0o111 == 0
     {
         return Err(CgroupBlockedLaunchError::ExecutableNotTrusted(canonical));
     }
 
-    let capability_name = std::ffi::CString::new("security.capability")
-        .expect("static xattr name contains no NUL");
-    // SAFETY: descriptor is a live file descriptor and capability_name is NUL-terminated.
-    let capability_size = unsafe {
-        libc::fgetxattr(
-            descriptor,
-            capability_name.as_ptr(),
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if capability_size >= 0 {
-        return Err(CgroupBlockedLaunchError::ExecutableNotTrusted(canonical));
-    }
-    let capability_error = io::Error::last_os_error();
-    if !matches!(
-        capability_error.raw_os_error(),
-        Some(libc::ENODATA) | Some(libc::ENOTSUP)
-    ) {
-        return Err(CgroupBlockedLaunchError::ExecutableOpen {
-            path: canonical,
-            source: capability_error,
-        });
-    }
     Ok(file)
 }
 
