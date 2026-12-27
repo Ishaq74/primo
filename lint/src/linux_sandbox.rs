@@ -795,7 +795,9 @@ fn configure_inherited_directories(
     Ok(())
 }
 
-fn validate_inherited_directories(directories: &[File]) -> Result<Vec<RawFd>, CgroupBlockedLaunchError> {
+fn validate_inherited_directories(
+    directories: &[File],
+) -> Result<Vec<RawFd>, CgroupBlockedLaunchError> {
     let mut descriptors = Vec::with_capacity(directories.len());
     let mut seen = BTreeSet::new();
 
@@ -808,6 +810,15 @@ fn validate_inherited_directories(directories: &[File]) -> Result<Vec<RawFd>, Cg
         }
         if !seen.insert(descriptor) {
             return Err(CgroupBlockedLaunchError::DuplicateInheritedDescriptor(
+                descriptor,
+            ));
+        }
+
+        let metadata = directory.metadata().map_err(|source| {
+            CgroupBlockedLaunchError::InvalidInheritedDescriptor { descriptor, source }
+        })?;
+        if !metadata.is_dir() {
+            return Err(CgroupBlockedLaunchError::InheritedDescriptorNotDirectory(
                 descriptor,
             ));
         }
@@ -1219,6 +1230,7 @@ pub(crate) enum CgroupBlockedLaunchError {
     CallerOwnsBlockFd,
     TeardownUnavailable(CgroupKillError),
     InheritedDescriptorReserved(RawFd),
+    InheritedDescriptorNotDirectory(RawFd),
     DuplicateInheritedDescriptor(RawFd),
     InvalidInheritedDescriptor { descriptor: RawFd, source: io::Error },
     InheritedDescriptorNotCloseOnExec(RawFd),
@@ -1234,6 +1246,7 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
             Self::CallerOwnsBlockFd => formatter.write_str("caller must not supply --block-fd; the launcher owns it"),
             Self::TeardownUnavailable(source) => write!(formatter, "safe cgroup teardown is unavailable: {source}"),
             Self::InheritedDescriptorReserved(descriptor) => write!(formatter, "inherited directory descriptor {descriptor} overlaps standard I/O"),
+            Self::InheritedDescriptorNotDirectory(descriptor) => write!(formatter, "inherited descriptor {descriptor} does not refer to a directory"),
             Self::DuplicateInheritedDescriptor(descriptor) => write!(formatter, "inherited directory descriptor {descriptor} was supplied more than once"),
             Self::InvalidInheritedDescriptor { descriptor, source } => write!(formatter, "checking inherited directory descriptor {descriptor}: {source}"),
             Self::InheritedDescriptorNotCloseOnExec(descriptor) => write!(formatter, "inherited directory descriptor {descriptor} must be close-on-exec in the parent"),
@@ -2404,6 +2417,47 @@ mod tests {
         let parent_flags_after = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
         assert!(parent_flags_after >= 0);
         assert_ne!(parent_flags_after & libc::FD_CLOEXEC, 0);
+    }
+
+    #[test]
+    fn inherited_directory_validation_rejects_non_directories() {
+        let directory = tempdir().unwrap();
+        let file_path = directory.path().join("not-a-directory");
+        fs::write(&file_path, "content").unwrap();
+        let file = File::open(file_path).unwrap();
+
+        assert!(matches!(
+            validate_inherited_directories(std::slice::from_ref(&file)),
+            Err(CgroupBlockedLaunchError::InheritedDescriptorNotDirectory(_))
+        ));
+    }
+
+    #[test]
+    fn inherited_directory_validation_requires_parent_cloexec() {
+        use std::os::fd::AsRawFd;
+
+        let directory = tempdir().unwrap();
+        let handle = File::open(directory.path()).unwrap();
+        let descriptor = handle.as_raw_fd();
+
+        // SAFETY: handle owns this descriptor and the test restores its flags.
+        let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
+        assert!(flags >= 0);
+        assert_eq!(
+            unsafe { libc::fcntl(descriptor, libc::F_SETFD, flags & !libc::FD_CLOEXEC) },
+            0
+        );
+
+        assert!(matches!(
+            validate_inherited_directories(std::slice::from_ref(&handle)),
+            Err(CgroupBlockedLaunchError::InheritedDescriptorNotCloseOnExec(_))
+        ));
+
+        // SAFETY: handle still owns the descriptor; restore the original flags.
+        assert_eq!(
+            unsafe { libc::fcntl(descriptor, libc::F_SETFD, flags) },
+            0
+        );
     }
 
     #[test]
