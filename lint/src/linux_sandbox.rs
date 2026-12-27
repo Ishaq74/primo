@@ -796,7 +796,7 @@ fn configure_inherited_directories(
 }
 
 fn validate_inherited_directories(
-    directories: &[File],
+    directories: &[&File],
 ) -> Result<Vec<RawFd>, CgroupBlockedLaunchError> {
     let mut descriptors = Vec::with_capacity(directories.len());
 
