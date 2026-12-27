@@ -699,7 +699,14 @@ where
                 }
 
                 let recovery_location = if rollback_failures.is_empty() {
-                    String::new()
+                    let backup_path = backup_directory.path().to_path_buf();
+                    match backup_directory.close() {
+                        Ok(()) => String::new(),
+                        Err(cleanup_error) => format!(
+                            "; cannot remove recovery snapshots at {}: {cleanup_error}",
+                            backup_path.display()
+                        ),
+                    }
                 } else {
                     let retained = backup_directory.keep();
                     format!(
@@ -715,6 +722,14 @@ where
             }
         }
     }
+
+    let backup_path = backup_directory.path().to_path_buf();
+    backup_directory.close().map_err(|error| {
+        LintError::FixApplication(format!(
+            "all fixes were applied, but recovery snapshots could not be removed from {}: {error}",
+            backup_path.display()
+        ))
+    })?;
 
     Ok(count)
 }
