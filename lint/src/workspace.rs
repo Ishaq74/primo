@@ -143,6 +143,29 @@ impl Workspace {
         &self.input_root
     }
 
+    /// Returns the canonical path of the directory pinned by this workspace.
+    pub(crate) fn canonical_root_path(&self) -> &Path {
+        &self.root
+    }
+
+    /// Open an absolute directory path component-by-component without following
+    /// symlinks. This is for pinning external mount sources; workspace-relative
+    /// sources should use `open_unix_directory_relative` instead.
+    #[cfg(unix)]
+    pub(crate) fn open_unix_directory_absolute(path: &Path) -> io::Result<File> {
+        if !path.is_absolute()
+            || path.components().any(|component| {
+                !matches!(component, Component::RootDir | Component::Normal(_))
+            })
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "directory path must be absolute and contain only normal components",
+            ));
+        }
+        Self::open_unix_directory(path)
+    }
+
     /// Open a directory relative to the retained workspace root.
     ///
     /// The returned descriptor refers to the opened directory object, not to
@@ -765,6 +788,31 @@ mod tests {
             flags & libc::FD_CLOEXEC,
             0,
             "workspace directory handles must not leak across exec"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn absolute_directory_open_rejects_symlinked_ancestors_and_parent_components() {
+        use std::os::unix::fs::symlink;
+
+        let parent = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let link = parent.path().join("linked-parent");
+        symlink(target.path(), &link).unwrap();
+
+        assert!(Workspace::open_unix_directory_absolute(&link).is_err());
+        assert_eq!(
+            Workspace::open_unix_directory_absolute(&parent.path().join("../outside"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            Workspace::open_unix_directory_absolute(Path::new("relative"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
         );
     }
 
