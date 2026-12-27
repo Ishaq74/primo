@@ -93,6 +93,11 @@ enum DenyLevel {
 }
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    if let Some(code) = sandbox_watchdog_mode() {
+        return code;
+    }
+
     let cli = Cli::parse();
     match execute(cli) {
         Ok(code) => ExitCode::from(code as u8),
@@ -100,6 +105,142 @@ fn main() -> ExitCode {
             eprintln!("primo: {message}");
             ExitCode::from(code as u8)
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn sandbox_watchdog_mode() -> Option<ExitCode> {
+    use std::ffi::OsStr;
+
+    let mut arguments = std::env::args_os();
+    let _program = arguments.next();
+    if arguments.next().as_deref() != Some(OsStr::new("__sandbox-watchdog")) {
+        return None;
+    }
+    Some(ExitCode::from(run_sandbox_watchdog(arguments)))
+}
+
+#[cfg(target_os = "linux")]
+fn run_sandbox_watchdog(
+    arguments: impl Iterator<Item = std::ffi::OsString>,
+) -> u8 {
+    use std::{ffi::OsStr, os::fd::RawFd, path::Path};
+
+    let arguments = arguments.collect::<Vec<_>>();
+    if arguments.len() != 3 {
+        eprintln!("primo: invalid internal sandbox watchdog arguments");
+        return 2;
+    }
+    let Some(parent_pid) = arguments[0].to_str().and_then(|value| value.parse::<u32>().ok()) else {
+        eprintln!("primo: invalid sandbox watchdog parent PID");
+        return 2;
+    };
+    let Some(kill_fd) = arguments[1].to_str().and_then(|value| value.parse::<RawFd>().ok()) else {
+        eprintln!("primo: invalid sandbox watchdog cgroup descriptor");
+        return 2;
+    };
+    let Some(control_fd) = arguments[2].to_str().and_then(|value| value.parse::<RawFd>().ok()) else {
+        eprintln!("primo: invalid sandbox watchdog control descriptor");
+        return 2;
+    };
+    if parent_pid == 0 || kill_fd <= 2 || control_fd <= 2 || kill_fd == control_fd {
+        eprintln!("primo: invalid sandbox watchdog descriptor values");
+        return 2;
+    }
+
+    // SAFETY: fstatfs receives a live descriptor and a valid output pointer.
+    let mut filesystem = unsafe { std::mem::zeroed::<libc::statfs>() };
+    if unsafe { libc::fstatfs(kill_fd, &mut filesystem) } < 0
+        || filesystem.f_type as u64 != 0x6367_7270
+    {
+        eprintln!("primo: watchdog descriptor is not on cgroup v2");
+        return 2;
+    }
+    let descriptor_path = Path::new("/proc/self/fd").join(kill_fd.to_string());
+    let Ok(target) = std::fs::read_link(descriptor_path) else {
+        eprintln!("primo: cannot verify watchdog cgroup.kill descriptor");
+        return 2;
+    };
+    if target.file_name() != Some(OsStr::new("cgroup.kill")) {
+        eprintln!("primo: watchdog descriptor is not cgroup.kill");
+        return 2;
+    }
+
+    // SAFETY: fstat receives a live descriptor and a valid output pointer.
+    let mut control_stat = unsafe { std::mem::zeroed::<libc::stat>() };
+    if unsafe { libc::fstat(control_fd, &mut control_stat) } < 0
+        || control_stat.st_mode & libc::S_IFMT != libc::S_IFSOCK
+    {
+        eprintln!("primo: watchdog control descriptor is not a Unix socket");
+        return 2;
+    }
+
+    // If the broker died before this helper was scheduled, fail closed now.
+    // SAFETY: getppid has no preconditions.
+    if unsafe { libc::getppid() } as u32 != parent_pid {
+        return match kill_cgroup_from_fd(kill_fd) {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("primo: watchdog could not kill its cgroup: {error}");
+                1
+            }
+        };
+    }
+
+    match run_sandbox_watchdog_loop(control_fd, kill_fd) {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("primo: sandbox watchdog failed: {error}");
+            1
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn run_sandbox_watchdog_loop(
+    control_fd: std::os::fd::RawFd,
+    kill_fd: std::os::fd::RawFd,
+) -> std::io::Result<()> {
+    loop {
+        let mut byte = [0_u8; 1];
+        // SAFETY: byte is a valid writable buffer and both descriptors remain
+        // open for the lifetime of this helper process.
+        let read = unsafe { libc::read(control_fd, byte.as_mut_ptr().cast(), byte.len()) };
+        if read == 1 && byte[0] == 0 {
+            return Ok(());
+        }
+        if read == 0 || read == 1 {
+            return kill_cgroup_from_fd(kill_fd);
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        // Any unexpected control-channel failure is treated like parent loss.
+        return kill_cgroup_from_fd(kill_fd);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn kill_cgroup_from_fd(descriptor: std::os::fd::RawFd) -> std::io::Result<()> {
+    let command = b"1\\n";
+    loop {
+        // SAFETY: command is a valid buffer and descriptor is the validated
+        // cgroup.kill file descriptor.
+        let written = unsafe {
+            libc::write(descriptor, command.as_ptr().cast(), command.len())
+        };
+        if written == command.len() as isize {
+            return Ok(());
+        }
+        if written < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        return Err(std::io::Error::from_raw_os_error(libc::EIO));
     }
 }
 
