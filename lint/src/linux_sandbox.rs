@@ -41,7 +41,7 @@ impl CgroupV2Probe {
 
     /// Controllers visible in the current cgroup and enabled for its children.
     /// This still says nothing about write permission or successful limit setup.
-    pub(crate) fn required_controllers_visible(&self) -> bool {
+    pub(crate) fn required_controllers_enabled_for_children(&self) -> bool {
         REQUIRED_CONTROLLERS.iter().all(|controller| {
             self.available_controllers.contains(*controller)
                 && self.enabled_for_children.contains(*controller)
@@ -209,7 +209,7 @@ mod tests {
 
         assert_eq!(probe.mount_point(), mount);
         assert_eq!(probe.current_cgroup(), mount);
-        assert!(probe.required_controllers_visible());
+        assert!(probe.required_controllers_enabled_for_children());
         assert_eq!(fs::read_dir(&mount).unwrap().count(), before);
     }
 
@@ -233,7 +233,7 @@ mod tests {
 
         let probe = probe_cgroup_v2(&proc_root).unwrap();
         assert!(probe.available_controllers().contains("memory"));
-        assert!(!probe.required_controllers_visible());
+        assert!(!probe.required_controllers_enabled_for_children());
     }
 
     #[test]
@@ -258,6 +258,9 @@ mod tests {
 
     #[test]
     fn decodes_mountinfo_escaped_spaces() {
-        assert_eq!(unescape_mount_field("/sys/fs/cgroup/my\\040group"), "/sys/fs/cgroup/my group");
+        assert_eq!(
+            unescape_mount_field("/sys/fs/cgroup/my\\040group"),
+            "/sys/fs/cgroup/my group"
+        );
     }
 }
