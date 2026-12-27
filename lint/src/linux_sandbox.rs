@@ -718,7 +718,7 @@ fn require_cgroup_kill_control(
 /// cgroup, verify membership, and only then release the barrier.
 ///
 /// The executable must be a trusted Bubblewrap binary. Caller arguments are
-/// inserted before the command separator; this function owns --block-fd 0 and
+/// inserted before every caller argument; this function owns --block-fd 0 and
 /// refuses caller-supplied block-fd options to avoid ambiguous barrier setup.
 /// On every failure after spawn, the blocked launcher is killed and waited
 /// before its pipe is closed.
