@@ -1136,10 +1136,9 @@ fn cleanup_bootstrap_failure(
 /// inheritable in the Bubblewrap process. The monitor also receives a
 /// parent-death signal; --die-with-parent ties the sandbox child to the monitor.
 ///
-/// The parent releases userns-block-fd only after both PIDs are in the cgroup.
-/// It then waits until the sandbox child is actually blocked in the post-setup
-/// block-fd read, verifies the final mount namespace, and only then releases
-/// the payload. Any failure after spawn triggers cgroup teardown and reaping.
+/// The parent verifies that both processes inherited cgroup membership. It
+/// then waits until the sandbox child is blocked in the post-setup block-fd
+/// read, verifies the final mount namespace, and only then releases the payload. Any failure after spawn triggers cgroup teardown and reaping.
 pub(crate) fn spawn_blocked_bubblewrap(
     executable: &Path,
     mount_plan: &MountPlan,
@@ -1746,7 +1745,7 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
             Self::MissingPidNamespace => formatter.write_str("Bubblewrap sandbox launch requires --unshare-pid"),
             Self::CallerOwnsProcMount => formatter.write_str("caller must not supply --proc; the launcher owns the isolated procfs mount"),
             Self::CallerOwnsInfoFd => formatter.write_str("caller must not supply --info-fd; the launcher owns it"),
-            Self::CallerOwnsUsernsBlockFd => formatter.write_str("caller must not supply --userns-block-fd; the launcher owns it"),
+            Self::CallerOwnsUsernsBlockFd => formatter.write_str("caller-supplied --userns-block-fd is unsupported by this launcher"),
             Self::CallerOwnsBlockFd => formatter.write_str("caller must not supply --block-fd; the launcher owns it"),
             Self::CallerOwnsBindFd => formatter.write_str("bind-fd options must be generated from the pinned mount plan"),
             Self::CallerOwnsMounts => formatter.write_str("host source mounts must be generated from the pinned mount plan"),
@@ -3696,7 +3695,7 @@ mod tests {
     }
 
     #[test]
-    fn launcher_requires_and_owns_bubblewrap_userns_bootstrap_options() {
+    fn launcher_requires_namespaces_and_owns_bubblewrap_bootstrap_options() {
         let directory = tempdir().unwrap();
         let cgroup = File::open(directory.path()).unwrap();
 
