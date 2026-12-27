@@ -1422,12 +1422,20 @@ pub(crate) enum CgroupBlockedLaunchError {
     ExecutableMustBeAbsolute,
     MissingCommandSeparator,
     MissingCommand,
+    MissingUserNamespace,
+    CallerOwnsInfoFd,
+    CallerOwnsUsernsBlockFd,
     CallerOwnsBlockFd,
     CallerOwnsBindFd,
     CallerOwnsMounts,
     MountInfoProbe(CgroupProbeError),
     BarrierProbe(CgroupProbeError),
     BarrierTimeout,
+    BootstrapPipe(io::Error),
+    BootstrapInfo(io::Error),
+    BubblewrapInfoTooLarge,
+    InvalidBubblewrapInfo,
+    UserNamespaceRelease(io::Error),
     NestedSourceMounts {
         source: PathBuf,
         mount_points: Vec<PathBuf>,
@@ -1458,6 +1466,7 @@ pub(crate) enum CgroupBlockedLaunchError {
     InheritedDescriptorNotCloseOnExec(RawFd),
     Spawn(io::Error),
     Placement(CgroupProcessPlacementError),
+    SandboxProcessPlacement(CgroupProcessPlacementError),
     Release(io::Error),
 }
 
@@ -1467,12 +1476,20 @@ impl std::fmt::Display for CgroupBlockedLaunchError {
             Self::ExecutableMustBeAbsolute => formatter.write_str("Bubblewrap executable path must be absolute"),
             Self::MissingCommandSeparator => formatter.write_str("Bubblewrap arguments must contain an explicit -- command separator"),
             Self::MissingCommand => formatter.write_str("Bubblewrap command is missing after the -- separator"),
+            Self::MissingUserNamespace => formatter.write_str("Bubblewrap sandbox launch requires --unshare-user"),
+            Self::CallerOwnsInfoFd => formatter.write_str("caller must not supply --info-fd; the launcher owns it"),
+            Self::CallerOwnsUsernsBlockFd => formatter.write_str("caller must not supply --userns-block-fd; the launcher owns it"),
             Self::CallerOwnsBlockFd => formatter.write_str("caller must not supply --block-fd; the launcher owns it"),
             Self::CallerOwnsBindFd => formatter.write_str("bind-fd options must be generated from the pinned mount plan"),
             Self::CallerOwnsMounts => formatter.write_str("host source mounts must be generated from the pinned mount plan"),
             Self::MountInfoProbe(source) => write!(formatter, "checking source mount topology: {source}"),
             Self::BarrierProbe(source) => write!(formatter, "checking Bubblewrap barrier state: {source}"),
             Self::BarrierTimeout => formatter.write_str("Bubblewrap did not reach its post-setup block-fd read before timeout"),
+            Self::BootstrapPipe(source) => write!(formatter, "creating Bubblewrap bootstrap pipe: {source}"),
+            Self::BootstrapInfo(source) => write!(formatter, "reading Bubblewrap bootstrap info: {source}"),
+            Self::BubblewrapInfoTooLarge => formatter.write_str("Bubblewrap bootstrap info exceeded its size limit"),
+            Self::InvalidBubblewrapInfo => formatter.write_str("Bubblewrap bootstrap info did not contain a valid child PID"),
+            Self::UserNamespaceRelease(source) => write!(formatter, "releasing Bubblewrap user namespace barrier: {source}"),
             Self::NestedSourceMounts { source, mount_points } => write!(
                 formatter,
                 "source {} contains nested mount points: {}",
@@ -1531,8 +1548,12 @@ impl std::error::Error for CgroupBlockedLaunchError {
             Self::InvalidInheritedDescriptor { source, .. } => Some(source),
             Self::MountInfoProbe(source) | Self::BarrierProbe(source) => Some(source),
             Self::MountTargetUnavailable { source, .. } => Some(source),
-            Self::Spawn(source) | Self::Release(source) => Some(source),
-            Self::Placement(source) => Some(source),
+            Self::BootstrapPipe(source)
+            | Self::BootstrapInfo(source)
+            | Self::UserNamespaceRelease(source)
+            | Self::Spawn(source)
+            | Self::Release(source) => Some(source),
+            Self::Placement(source) | Self::SandboxProcessPlacement(source) => Some(source),
             Self::TeardownUnavailable(source) => Some(source),
             _ => None,
         }
