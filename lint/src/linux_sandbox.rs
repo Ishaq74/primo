@@ -1326,6 +1326,7 @@ fn configure_child_cgroup_placement(
 fn cleanup_bootstrap_failure(
     child: &mut Child,
     cgroup_directory: &File,
+    watchdog: &mut CgroupWatchdog,
     primary: CgroupBlockedLaunchError,
 ) -> CgroupBlockedLaunchError {
     let cleanup =
@@ -1338,7 +1339,7 @@ fn cleanup_bootstrap_failure(
         source,
     });
     match (cleanup, wait) {
-        (Ok(()), Ok(_)) => primary,
+        (Ok(()), Ok(_)) => watchdog.disarm().err().unwrap_or(primary),
         (Err(error), _) | (Ok(()), Err(error)) => {
             CgroupBlockedLaunchError::TeardownUnavailable(error)
         }
