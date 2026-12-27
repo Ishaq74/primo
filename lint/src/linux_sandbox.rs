@@ -2154,6 +2154,20 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn pinned_directory_proc_path_tracks_renames_not_replacement_paths() {
+        let parent = tempdir().unwrap();
+        let source = parent.path().join("source");
+        let renamed = parent.path().join("pinned-source");
+        fs::create_dir(&source).unwrap();
+        let handle = Workspace::open_unix_directory_absolute(&source).unwrap();
+
+        fs::rename(&source, &renamed).unwrap();
+        fs::create_dir(&source).unwrap();
+
+        assert_eq!(path_for_directory_handle(&handle).unwrap(), renamed);
+    }
+
+    #[test]
     fn mountinfo_parser_finds_nested_mounts_and_decodes_escaped_paths() {
         let mountinfo = concat!(
             "20 1 0:1 / / rw - ext4 /dev/root rw\n",
