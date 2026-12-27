@@ -419,7 +419,10 @@ vérification du mode d'accès et de la topologie finale.
 Références amont précises :
 - https://github.com/containers/bubblewrap/blob/v0.12.0/bubblewrap.c#L924-L940
 - https://github.com/containers/bubblewrap/blob/v0.12.0/bubblewrap.c#L1281-L1305
+- https://github.com/containers/bubblewrap/blob/v0.12.0/bubblewrap.c#L3118-L3138
+- https://github.com/containers/bubblewrap/blob/v0.12.0/bubblewrap.c#L3190-L3205
 - https://github.com/containers/bubblewrap/blob/v0.12.0/bubblewrap.c#L3388-L3398
+- https://github.com/containers/bubblewrap/blob/v0.12.0/bubblewrap.c#L3490-L3500
 
 Le contrat de transmission est le suivant :
 
