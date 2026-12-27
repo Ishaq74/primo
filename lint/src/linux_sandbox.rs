@@ -8,7 +8,9 @@
 use std::{
     collections::BTreeSet,
     fs,
-    io,
+    fs::File,
+    io::{self, Read},
+    os::fd::{AsRawFd, FromRawFd},
     path::{Component, Path, PathBuf},
 };
 
@@ -160,31 +162,64 @@ impl CgroupLimitPlan {
         }
     }
 
-    /// Verify values after a separate setup phase has written the controls.
+    /// Verify values through an already-open cgroup directory handle.
+    ///
+    /// Control-file lookup is anchored to that handle and rejects symlinks.
+    /// The caller must securely acquire and retain the directory handle.
     /// This method is read-only and never activates a limit itself.
     pub(crate) fn verify_readback(
         &self,
-        cgroup_directory: &Path,
+        cgroup_directory: &File,
     ) -> Result<(), CgroupLimitVerificationError> {
         for setting in &self.settings {
-            let path = cgroup_directory.join(setting.file);
-            let contents = fs::read_to_string(&path).map_err(|source| {
-                CgroupLimitVerificationError::Io { path: path.clone(), source }
-            })?;
+            let contents = read_cgroup_control(cgroup_directory, setting.file)?;
             let actual = contents.trim().parse::<u64>().map_err(|_| {
                 CgroupLimitVerificationError::InvalidValue {
-                    path: path.clone(),
+                    path: PathBuf::from(setting.file),
                     value: contents.trim().to_owned(),
                 }
             })?;
             if actual != setting.expected {
                 return Err(CgroupLimitVerificationError::Mismatch {
-                    path, expected: setting.expected, actual,
+                    path: PathBuf::from(setting.file),
+                    expected: setting.expected,
+                    actual,
                 });
             }
         }
         Ok(())
     }
+}
+
+/// Read a fixed cgroup control relative to a retained directory descriptor.
+fn read_cgroup_control(
+    directory: &File,
+    name: &'static str,
+) -> Result<String, CgroupLimitVerificationError> {
+    let path = PathBuf::from(name);
+    let name = std::ffi::CString::new(name).expect("static control names contain no NUL");
+    // SAFETY: the directory descriptor is borrowed for this call and the C string
+    // is NUL-terminated. A successful descriptor is immediately owned by File.
+    let descriptor = unsafe {
+        libc::openat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+        )
+    };
+    if descriptor < 0 {
+        return Err(CgroupLimitVerificationError::Io {
+            path,
+            source: io::Error::last_os_error(),
+        });
+    }
+
+    // SAFETY: openat returned a new descriptor, and ownership is transferred once.
+    let mut file = unsafe { File::from_raw_fd(descriptor) };
+    let mut contents = String::new();
+    file.read_to_string(&mut contents)
+        .map_err(|source| CgroupLimitVerificationError::Io { path, source })?;
+    Ok(contents)
 }
 
 #[derive(Debug)]
@@ -422,7 +457,7 @@ mod tests {
         let directory = tempdir().unwrap();
         fs::write(directory.path().join("memory.max"), "123456\n").unwrap();
         fs::write(directory.path().join("pids.max"), "7\n").unwrap();
-        plan.verify_readback(directory.path()).unwrap();
+        plan.verify_readback(&File::open(directory.path()).unwrap()).unwrap();
     }
 
     #[test]
@@ -437,7 +472,7 @@ mod tests {
         fs::write(directory.path().join("memory.max"), "2048\n").unwrap();
         fs::write(directory.path().join("pids.max"), "8\n").unwrap();
         assert!(matches!(
-            plan.verify_readback(directory.path()),
+            plan.verify_readback(&File::open(directory.path()).unwrap()),
             Err(CgroupLimitVerificationError::Mismatch {
                 expected: 1024, actual: 2048, ..
             })
@@ -453,8 +488,29 @@ mod tests {
         fs::write(directory.path().join("memory.max"), "max\n").unwrap();
         fs::write(directory.path().join("pids.max"), "64\n").unwrap();
         assert!(matches!(
-            plan.verify_readback(directory.path()),
+            plan.verify_readback(&File::open(directory.path()).unwrap()),
             Err(CgroupLimitVerificationError::InvalidValue { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cgroup_limit_readback_rejects_symlinked_control_files() {
+        use std::os::unix::fs::symlink;
+
+        let plan = CgroupLimitPlan::from_resource_limits(
+            crate::security::ResourceLimits::default(),
+        );
+        let directory = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        fs::write(outside.path().join("memory.max"), "2147483648\\n").unwrap();
+        symlink(outside.path().join("memory.max"), directory.path().join("memory.max")).unwrap();
+        fs::write(directory.path().join("pids.max"), "64\\n").unwrap();
+
+        let directory_handle = File::open(directory.path()).unwrap();
+        assert!(matches!(
+            plan.verify_readback(&directory_handle),
+            Err(CgroupLimitVerificationError::Io { .. })
         ));
     }
 
