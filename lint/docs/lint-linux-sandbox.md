@@ -542,7 +542,7 @@ désarmement ; si le broker meurt, ferme le socket ou rencontre une erreur de
 contrôle, le watchdog écrit `1\n` dans `cgroup.kill`. Le mode interne
 `__sandbox-watchdog` est traité avant l'analyse CLI et vérifie le type de
 filesystem, le nom `cgroup.kill`, le type de fichier, le mode d'ouverture
-write-only et le type socket du canal. Le `Drop` du propriétaire ferme le
+write-only et le type `SOCK_STREAM` du canal. Le `Drop` du propriétaire ferme le
 canal puis attend la fin du helper afin de ne pas laisser de zombie ni
 interrompre sa demande de kill. Les tests unitaires couvrent le handshake, le
 désarmement sans kill et le kill sur EOF. Le test avec un vrai cgroup délégué
