@@ -453,6 +453,31 @@ pub(crate) fn create_cgroup_child(
 
     // SAFETY: openat returned a new descriptor, transferred exactly once.
     let child = unsafe { File::from_raw_fd(descriptor) };
+    let mut opened_stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    let mut named_stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: fstat/fstatat initialize their output structures on success.
+    if unsafe { libc::fstat(child.as_raw_fd(), opened_stat.as_mut_ptr()) } != 0
+        || unsafe {
+            libc::fstatat(
+                parent.as_raw_fd(),
+                name.0.as_ptr(),
+                named_stat.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } != 0
+    {
+        return Err(CgroupChildRemoveError::Io {
+            path: PathBuf::from(name.0.to_string_lossy().as_ref()),
+            source: io::Error::last_os_error(),
+        });
+    }
+    // SAFETY: both stat calls succeeded and initialized their structures.
+    let opened_stat = unsafe { opened_stat.assume_init() };
+    let named_stat = unsafe { named_stat.assume_init() };
+    if opened_stat.st_dev != named_stat.st_dev || opened_stat.st_ino != named_stat.st_ino {
+        return Err(CgroupChildRemoveError::EntryReplaced);
+    }
+
     let mut child_filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: fstatfs initializes the structure on success.
     if unsafe { libc::fstatfs(child.as_raw_fd(), child_filesystem.as_mut_ptr()) } != 0 {
@@ -483,9 +508,10 @@ pub(crate) fn create_cgroup_child(
 /// Remove one previously created child cgroup, but only after proving it
 /// contains no processes, child cgroups, or enabled child controllers.
 ///
-/// The final rmdir is still the kernel's race-safe authority: if a process or
-/// child appears after the read-only checks, unlinkat fails and nothing is
-/// removed.
+/// The caller must exclusively control the parent directory while removing
+/// children. The opened child's device/inode is checked against the name before
+/// unlinkat; the kernel remains the final authority and refuses removal if a
+/// process or child appears after the read-only checks.
 pub(crate) fn remove_empty_cgroup_child(
     parent: &File,
     name: &CgroupChildName,
@@ -580,6 +606,28 @@ pub(crate) fn remove_empty_cgroup_child(
         }
     }
 
+    let mut current_stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: fstatat initializes the structure on success.
+    if unsafe {
+        libc::fstatat(
+            parent.as_raw_fd(),
+            name.0.as_ptr(),
+            current_stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(CgroupChildRemoveError::Io {
+            path: PathBuf::from(name.0.to_string_lossy().as_ref()),
+            source: io::Error::last_os_error(),
+        });
+    }
+    // SAFETY: fstatat succeeded and initialized the structure.
+    let current_stat = unsafe { current_stat.assume_init() };
+    if opened_stat.st_dev != current_stat.st_dev || opened_stat.st_ino != current_stat.st_ino {
+        return Err(CgroupChildRemoveError::EntryReplaced);
+    }
+
     // SAFETY: parent is a retained directory descriptor and name is one safe
     // component. The kernel refuses removal if the cgroup became populated or
     // acquired a child after the checks above.
@@ -599,6 +647,7 @@ pub(crate) enum CgroupChildRemoveError {
     NotEmpty,
     ControllersStillEnabled,
     HasChildCgroups,
+    EntryReplaced,
     Readback(CgroupLimitVerificationError),
     Events(CgroupKillError),
     Io { path: PathBuf, source: io::Error },
@@ -612,6 +661,7 @@ impl std::fmt::Display for CgroupChildRemoveError {
             Self::NotEmpty => formatter.write_str("cgroup child still contains processes"),
             Self::ControllersStillEnabled => formatter.write_str("cgroup child still has controllers enabled for children"),
             Self::HasChildCgroups => formatter.write_str("cgroup child still contains child cgroups"),
+            Self::EntryReplaced => formatter.write_str("cgroup child name no longer refers to the opened directory"),
             Self::Readback(source) => write!(formatter, "checking cgroup child before removal: {source}"),
             Self::Events(source) => write!(formatter, "parsing cgroup child events: {source}"),
             Self::Io { path, source } => write!(formatter, "removing cgroup child {}: {source}", path.display()),
