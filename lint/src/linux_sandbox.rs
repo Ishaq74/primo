@@ -1327,4 +1327,25 @@ mod tests {
             Err(CgroupControllerReadinessError::InvalidProcessId(_))
         ));
     }
+
+    #[test]
+    fn controller_activation_refuses_non_cgroup_filesystem_without_writing() {
+        let directory = tempdir().unwrap();
+        fs::write(directory.path().join("cgroup.type"), "domain\\n").unwrap();
+        fs::write(directory.path().join("cgroup.procs"), "").unwrap();
+        fs::write(directory.path().join("cgroup.controllers"), "memory pids\\n").unwrap();
+        fs::write(directory.path().join("cgroup.subtree_control"), "").unwrap();
+
+        let result = enable_required_cgroup_controllers(&File::open(directory.path()).unwrap());
+        assert!(matches!(
+            result,
+            Err(CgroupControllerActivationError::Readiness(
+                CgroupControllerReadinessError::NotCgroup2
+            ))
+        ));
+        assert_eq!(
+            fs::read_to_string(directory.path().join("cgroup.subtree_control")).unwrap(),
+            ""
+        );
+    }
 }
