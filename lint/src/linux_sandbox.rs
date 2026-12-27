@@ -1374,7 +1374,6 @@ pub(crate) enum CgroupControllerReadinessError {
     InvalidProcessId(String),
     TooLarge { path: PathBuf, limit: u64 },
 }
-
 impl std::fmt::Display for CgroupControllerReadinessError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -1639,10 +1638,20 @@ fn read_cgroup_control(
     }
 
     // SAFETY: openat returned a new descriptor, and ownership is transferred once.
-    let mut file = unsafe { File::from_raw_fd(descriptor) };
+    let file = unsafe { File::from_raw_fd(descriptor) };
     let mut contents = String::new();
-    file.read_to_string(&mut contents)
-        .map_err(|source| CgroupLimitVerificationError::Io { path, source })?;
+    file.take(MAX_CGROUP_CONTROL_BYTES + 1)
+        .read_to_string(&mut contents)
+        .map_err(|source| CgroupLimitVerificationError::Io {
+            path: path.clone(),
+            source,
+        })?;
+    if contents.len() as u64 > MAX_CGROUP_CONTROL_BYTES {
+        return Err(CgroupLimitVerificationError::TooLarge {
+            path,
+            limit: MAX_CGROUP_CONTROL_BYTES,
+        });
+    }
     Ok(contents)
 }
 
@@ -1677,14 +1686,19 @@ impl std::error::Error for CgroupLimitApplyError {
 #[derive(Debug)]
 pub(crate) enum CgroupLimitVerificationError {
     Io { path: PathBuf, source: io::Error },
+    TooLarge { path: PathBuf, limit: u64 },
     InvalidValue { path: PathBuf, value: String },
     Mismatch { path: PathBuf, expected: u64, actual: u64 },
 }
-
 impl std::fmt::Display for CgroupLimitVerificationError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Io { path, source } => write!(formatter, "reading {}: {source}", path.display()),
+            Self::TooLarge { path, limit } => write!(
+                formatter,
+                "cgroup control {} exceeds the {limit}-byte read limit",
+                path.display()
+            ),
             Self::InvalidValue { path, value } => write!(
                 formatter, "cgroup control {} returned non-numeric value {:?}", path.display(), value
             ),
@@ -2026,6 +2040,28 @@ mod tests {
         fs::write(directory.path().join("memory.max"), "123456\n").unwrap();
         fs::write(directory.path().join("pids.max"), "7\n").unwrap();
         plan.verify_readback(&File::open(directory.path()).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn cgroup_limit_readback_is_bounded() {
+        let plan = CgroupLimitPlan::from_resource_limits(
+            crate::security::ResourceLimits::default(),
+        );
+        let directory = tempdir().unwrap();
+        fs::write(
+            directory.path().join("memory.max"),
+            vec![b'1'; (MAX_CGROUP_CONTROL_BYTES + 1) as usize],
+        )
+        .unwrap();
+        fs::write(directory.path().join("pids.max"), "64\n").unwrap();
+
+        assert!(matches!(
+            plan.verify_readback(&File::open(directory.path()).unwrap()),
+            Err(CgroupLimitVerificationError::TooLarge {
+                limit: MAX_CGROUP_CONTROL_BYTES,
+                ..
+            })
+        ));
     }
 
     #[test]
