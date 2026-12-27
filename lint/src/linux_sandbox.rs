@@ -452,6 +452,7 @@ pub(crate) fn create_cgroup_child(
     }
 
     // SAFETY: openat returned a new descriptor, transferred exactly once.
+    let child = unsafe { File::from_raw_fd(descriptor) };
     let mut child_filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: fstatfs initializes the structure on success.
     if unsafe { libc::fstatfs(child.as_raw_fd(), child_filesystem.as_mut_ptr()) } != 0 {
