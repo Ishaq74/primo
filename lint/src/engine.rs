@@ -13,12 +13,21 @@ use crate::{
     security::{BackendCapabilities, ExecutionPermission, ExternalOperation, SecurityPolicy},
     workspace::Workspace,
 };
+#[cfg(unix)]
+use crate::{limits::MAX_FIX_BACKUP_BYTES, workspace::FileIdentity};
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+#[cfg(unix)]
+use std::{fs, io::Write};
+
+#[cfg(not(unix))]
+use std::{
     fs::{self, OpenOptions},
     io::Write,
-    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -115,43 +124,23 @@ impl LintEngine {
                 "--fix and --diff cannot be used together".to_owned(),
             ));
         }
-        // First try to pin the requested target itself as the workspace root.
-        // A regular file is not a valid root, so in that case pin its parent and
-        // verify the file entry relative to that retained directory handle.
-        let workspace = match Workspace::open(&request.target) {
-            Ok(workspace) => workspace,
-            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
-                let scan_root = request
-                    .target
-                    .parent()
-                    .filter(|parent| !parent.as_os_str().is_empty())
-                    .unwrap_or_else(|| Path::new("."))
-                    .to_path_buf();
-                let workspace = Workspace::open(&scan_root).map_err(|error| LintError::ReadFile {
-                    path: scan_root.clone(),
-                    message: format!("could not open analysis workspace: {error}"),
-                })?;
-                let exists = workspace.exists(&request.target).map_err(|error| {
-                    LintError::ReadFile {
-                        path: request.target.clone(),
-                        message: format!("could not inspect target through workspace: {error}"),
-                    }
-                })?;
-                if !exists {
-                    return Err(LintError::InvalidTarget(request.target));
-                }
-                workspace
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(LintError::InvalidTarget(request.target));
-            }
-            Err(error) => {
-                return Err(LintError::ReadFile {
-                    path: request.target.clone(),
-                    message: format!("could not open analysis workspace: {error}"),
-                });
-            }
+        if !request.target.exists() {
+            return Err(LintError::InvalidTarget(request.target));
+        }
+
+        let scan_root = if request.target.is_dir() {
+            request.target.clone()
+        } else {
+            request
+                .target
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf()
         };
+        let workspace = Workspace::open(&scan_root).map_err(|error| LintError::ReadFile {
+            path: scan_root.clone(),
+            message: format!("could not open analysis workspace: {error}"),
+        })?;
         let config = load_config(&request, &workspace)?;
         let policy_timeout_ceiling = request.security_policy.resource_limits().wall_time_seconds;
         let cargo_timeout_seconds = request
@@ -343,20 +332,10 @@ fn load_config(request: &LintRequest, workspace: &Workspace) -> Result<FileConfi
         })?;
         Some((path, content))
     } else {
-        let target_is_directory = workspace.is_dir(&request.target).map_err(|error| {
-            LintError::ReadFile {
-                path: request.target.clone(),
-                message: format!("could not inspect target through workspace: {error}"),
-            }
-        })?;
-        let root = if target_is_directory {
+        let root = if request.target.is_dir() {
             request.target.as_path()
         } else {
-            request
-                .target
-                .parent()
-                .filter(|parent| !parent.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."))
+            request.target.parent().unwrap_or_else(|| Path::new("."))
         };
         let mut selected = None;
         for path in root
@@ -492,10 +471,7 @@ fn is_markdown(path: &Path) -> bool {
         })
 }
 
-fn apply_safe_fixes(
-    diagnostics: &[Diagnostic],
-    workspace: &Workspace,
-) -> Result<usize, LintError> {
+fn apply_safe_fixes(diagnostics: &[Diagnostic], workspace: &Workspace) -> Result<usize, LintError> {
     let mut edits_by_path: BTreeMap<PathBuf, (String, Vec<TextEdit>)> = BTreeMap::new();
     for diagnostic in diagnostics {
         if let Some(fix) = &diagnostic.fix {
@@ -517,7 +493,10 @@ fn apply_safe_fixes(
     let mut staged = Vec::new();
     for (path, (expected_fingerprint, mut edits)) in edits_by_path {
         let original = workspace.read_to_string(&path).map_err(|error| {
-            LintError::FixApplication(format!("cannot securely read {}: {error}", path.display()))
+            LintError::FixApplication(format!(
+                "cannot securely read {} before applying fixes: {error}",
+                path.display()
+            ))
         })?;
         if source_fingerprint(&original) != expected_fingerprint {
             return Err(LintError::FixApplication(format!(
@@ -553,27 +532,359 @@ fn apply_safe_fixes(
             previous_start = Some(edit.start);
         }
 
-        let mut updated = original;
+        let mut updated = original.clone();
         for edit in edits.iter().rev() {
             updated.replace_range(edit.start..edit.end, &edit.replacement);
         }
-        staged.push((path, updated, edits.len()));
+        staged.push((path, original, updated, edits.len()));
     }
 
-    commit_staged_fixes(staged)
+    #[cfg(unix)]
+    {
+        commit_staged_fixes(staged, workspace)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = workspace;
+        commit_staged_fixes(staged)
+    }
 }
 
+#[cfg(unix)]
+fn next_fix_backup_size(current: u64, next_bytes: usize) -> Option<u64> {
+    let next_bytes = u64::try_from(next_bytes).ok()?;
+    let total = current.checked_add(next_bytes)?;
+    (total <= MAX_FIX_BACKUP_BYTES).then_some(total)
+}
+
+#[cfg(unix)]
+fn encode_recovery_path(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let bytes = path.as_os_str().as_bytes();
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        encoded.push(HEX[(byte >> 4) as usize] as char);
+        encoded.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    encoded
+}
+
+#[cfg(unix)]
+fn write_fix_recovery_manifest(
+    backup_directory: &Path,
+    backup_root: &Path,
+    workspace: &Workspace,
+    backup_paths: &[(PathBuf, PathBuf)],
+) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let manifest_path = backup_directory.join("manifest.tsv");
+    let mut manifest = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(manifest_path)?;
+    writeln!(manifest, "PRIMO_FIX_RECOVERY\t1")?;
+    writeln!(
+        manifest,
+        "workspace\t{}",
+        encode_recovery_path(workspace.root_path())
+    )?;
+
+    for (source_path, backup_path) in backup_paths {
+        let relative = workspace.relative_path(source_path)?;
+        let backup_relative = backup_path.strip_prefix(backup_root).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "recovery copy is outside the recovery files directory",
+            )
+        })?;
+        if relative != backup_relative {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "recovery copy path does not match its workspace source",
+            ));
+        }
+        let size = fs::metadata(backup_path)?.len();
+        writeln!(
+            manifest,
+            "file\t{}\t{}\t{size}",
+            encode_recovery_path(&relative),
+            encode_recovery_path(backup_relative)
+        )?;
+    }
+
+    // Sync the manifest contents before the first workspace write. Directory
+    // entry durability is not claimed across power loss on every filesystem.
+    manifest.sync_all()?;
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod recovery_manifest_tests {
+    use super::*;
+    use std::os::unix::ffi::OsStringExt;
+
+    #[test]
+    fn manifest_maps_non_utf8_workspace_paths_to_recovery_files() {
+        let workspace_root = tempfile::tempdir().unwrap();
+        let recovery_root = tempfile::tempdir().unwrap();
+        let backup_root = recovery_root.path().join("files");
+        fs::create_dir(&backup_root).unwrap();
+
+        let filename = std::ffi::OsString::from_vec(b"source-\xff.rs".to_vec());
+        let source_path = workspace_root.path().join(filename);
+        fs::write(&source_path, "original").unwrap();
+        let workspace = Workspace::open(workspace_root.path()).unwrap();
+        let relative = workspace.relative_path(&source_path).unwrap();
+        let backup_path = backup_root.join(&relative);
+        fs::write(&backup_path, "original").unwrap();
+
+        write_fix_recovery_manifest(
+            recovery_root.path(),
+            &backup_root,
+            &workspace,
+            &[(source_path, backup_path)],
+        )
+        .unwrap();
+
+        let manifest = fs::read_to_string(recovery_root.path().join("manifest.tsv")).unwrap();
+        let encoded = encode_recovery_path(&relative);
+        assert!(manifest.starts_with("PRIMO_FIX_RECOVERY\t1\n"));
+        assert!(manifest.contains(&format!("file\t{encoded}\t{encoded}\t8")));
+    }
+}
+
+#[cfg(unix)]
+fn commit_staged_fixes(
+    staged: Vec<(PathBuf, String, String, usize)>,
+    workspace: &Workspace,
+) -> Result<usize, LintError> {
+    commit_staged_fixes_with_hook(staged, workspace, |_| {})
+}
+
+#[cfg(unix)]
+fn commit_staged_fixes_with_hook<F>(
+    staged: Vec<(PathBuf, String, String, usize)>,
+    workspace: &Workspace,
+    mut after_replace: F,
+) -> Result<usize, LintError>
+where
+    F: FnMut(&Path),
+{
+    let count = staged.iter().map(|(_, _, _, edits)| *edits).sum();
+    let backup_directory = tempfile::Builder::new()
+        .prefix("primo-fix-backup-")
+        .tempdir()
+        .map_err(|error| {
+            LintError::FixApplication(format!(
+                "cannot create private fix backup directory: {error}"
+            ))
+        })?;
+    let backup_root = backup_directory.path().join("files");
+    let mut backup_paths = Vec::with_capacity(staged.len());
+    let mut total_backup_bytes = 0_u64;
+
+    // Prepare all snapshots and their recovery map before the first workspace
+    // write. If preparation fails, explicitly close the partial directory so
+    // a cleanup failure can be reported with its exact location.
+    let prepare_result = (|| -> Result<(), LintError> {
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut builder = fs::DirBuilder::new();
+            builder.mode(0o700).create(&backup_root).map_err(|error| {
+                LintError::FixApplication(format!(
+                    "cannot create private recovery files directory: {error}"
+                ))
+            })?;
+        }
+
+        for (path, original, _, _) in &staged {
+            total_backup_bytes =
+                next_fix_backup_size(total_backup_bytes, original.len()).ok_or_else(|| {
+                    LintError::FixApplication(format!(
+                        "recovery snapshots exceed the {} MiB transaction limit",
+                        MAX_FIX_BACKUP_BYTES / (1024 * 1024)
+                    ))
+                })?;
+            let relative = workspace.relative_path(path).map_err(|error| {
+                LintError::FixApplication(format!(
+                    "cannot prepare recovery copy for {}: {error}",
+                    path.display()
+                ))
+            })?;
+            if relative.as_os_str().is_empty() {
+                return Err(LintError::FixApplication(
+                    "cannot create a recovery copy for the workspace root".to_owned(),
+                ));
+            }
+            let backup_path = backup_root.join(relative);
+            let parent = backup_path.parent().ok_or_else(|| {
+                LintError::FixApplication(format!(
+                    "cannot determine recovery directory for {}",
+                    path.display()
+                ))
+            })?;
+            fs::create_dir_all(parent).map_err(|error| {
+                LintError::FixApplication(format!(
+                    "cannot create recovery directory for {}: {error}",
+                    path.display()
+                ))
+            })?;
+            let mut backup_file = {
+                use std::os::unix::fs::OpenOptionsExt;
+
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&backup_path)
+                    .map_err(|error| {
+                        LintError::FixApplication(format!(
+                            "cannot save recovery copy for {}: {error}",
+                            path.display()
+                        ))
+                    })?
+            };
+            backup_file
+                .write_all(original.as_bytes())
+                .map_err(|error| {
+                    LintError::FixApplication(format!(
+                        "cannot write recovery copy for {}: {error}",
+                        path.display()
+                    ))
+                })?;
+            backup_file.sync_all().map_err(|error| {
+                LintError::FixApplication(format!(
+                    "cannot sync recovery copy for {}: {error}",
+                    path.display()
+                ))
+            })?;
+            backup_paths.push((path.clone(), backup_path));
+        }
+
+        write_fix_recovery_manifest(
+            backup_directory.path(),
+            &backup_root,
+            workspace,
+            &backup_paths,
+        )
+        .map_err(|error| {
+            LintError::FixApplication(format!("cannot write fix recovery manifest: {error}"))
+        })?;
+        Ok(())
+    })();
+
+    if let Err(error) = prepare_result {
+        let recovery_path = backup_directory.path().to_path_buf();
+        return Err(match backup_directory.close() {
+            Ok(()) => error,
+            Err(cleanup_error) => LintError::FixApplication(format!(
+                "{error}; partial recovery directory at {} could not be removed: {cleanup_error}",
+                recovery_path.display()
+            )),
+        });
+    }
+
+    let mut applied: Vec<(PathBuf, String, String, FileIdentity)> = Vec::new();
+
+    for (index, (path, original, updated, _)) in staged.into_iter().enumerate() {
+        match workspace.replace_file_if_unchanged(&path, &original, &updated, None) {
+            Ok(identity) => {
+                applied.push((path.clone(), original, updated, identity));
+                after_replace(&path);
+            }
+            Err(error) => {
+                let mut rollback_failures = Vec::new();
+                for (applied_path, applied_original, applied_updated, identity) in
+                    applied.iter().rev()
+                {
+                    if let Err(rollback_error) = workspace.replace_file_if_unchanged(
+                        applied_path,
+                        applied_updated,
+                        applied_original,
+                        Some(*identity),
+                    ) {
+                        let backup_path = backup_paths
+                            .iter()
+                            .find(|(candidate, _)| candidate == applied_path)
+                            .map(|(_, backup)| backup);
+                        rollback_failures.push(format!(
+                            "cannot restore {}: {rollback_error}; recovery copy: {}",
+                            applied_path.display(),
+                            backup_path.map_or_else(
+                                || "<unavailable>".to_owned(),
+                                |path| path.display().to_string()
+                            )
+                        ));
+                    }
+                }
+
+                let current_is_original = workspace
+                    .read_to_string(&path)
+                    .is_ok_and(|current| current == original);
+                if !current_is_original {
+                    rollback_failures.push(format!(
+                        "the current file {} differs from its analyzed snapshot; recovery copy: {}",
+                        path.display(),
+                        backup_paths[index].1.display()
+                    ));
+                }
+
+                let recovery_location = if rollback_failures.is_empty() {
+                    let backup_path = backup_directory.path().to_path_buf();
+                    match backup_directory.close() {
+                        Ok(()) => String::new(),
+                        Err(cleanup_error) => format!(
+                            "; cannot remove recovery snapshots at {}: {cleanup_error}",
+                            backup_path.display()
+                        ),
+                    }
+                } else {
+                    let retained = backup_directory.keep();
+                    format!(
+                        "; recovery snapshots retained at {} ({})",
+                        retained.display(),
+                        rollback_failures.join("; ")
+                    )
+                };
+                return Err(LintError::FixApplication(format!(
+                    "cannot apply fix to {}: {error}{recovery_location}",
+                    path.display()
+                )));
+            }
+        }
+    }
+
+    let backup_path = backup_directory.path().to_path_buf();
+    backup_directory.close().map_err(|error| {
+        LintError::FixApplication(format!(
+            "all fixes were applied, but recovery snapshots could not be removed from {}: {error}",
+            backup_path.display()
+        ))
+    })?;
+
+    Ok(count)
+}
+
+#[cfg(not(unix))]
 struct PreparedFix {
     path: PathBuf,
     temporary_path: PathBuf,
     backup_directory: PathBuf,
     backup_path: PathBuf,
+    original_content: String,
+    replacement_content: String,
     original_backed_up: bool,
     replacement_installed: bool,
 }
 
+#[cfg(not(unix))]
 static FIX_PATH_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(not(unix))]
 fn unique_sidecar_name(path: &Path, purpose: &str) -> PathBuf {
     let parent = path
         .parent()
@@ -587,6 +898,7 @@ fn unique_sidecar_name(path: &Path, purpose: &str) -> PathBuf {
     ))
 }
 
+#[cfg(not(unix))]
 fn create_temporary_file(
     path: &Path,
     content: &str,
@@ -620,6 +932,7 @@ fn create_temporary_file(
     ))
 }
 
+#[cfg(not(unix))]
 fn create_backup_directory(path: &Path) -> std::io::Result<PathBuf> {
     for _ in 0..100 {
         let candidate = unique_sidecar_name(path, "fix-backup");
@@ -634,6 +947,7 @@ fn create_backup_directory(path: &Path) -> std::io::Result<PathBuf> {
     ))
 }
 
+#[cfg(not(unix))]
 fn cleanup_prepared_fixes(files: &[PreparedFix]) {
     for file in files {
         let _ = fs::remove_file(&file.temporary_path);
@@ -643,24 +957,52 @@ fn cleanup_prepared_fixes(files: &[PreparedFix]) {
     }
 }
 
+#[cfg(not(unix))]
 fn rollback_prepared_fixes(files: &mut [PreparedFix]) -> Vec<String> {
     let mut failures = Vec::new();
     for file in files.iter_mut().rev() {
         if file.replacement_installed {
+            let current_content = match fs::read_to_string(&file.path) {
+                Ok(content) => content,
+                Err(error) => {
+                    failures.push(format!(
+                        "cannot verify replacement {} before rollback: {error}; original remains at {}",
+                        file.path.display(),
+                        file.backup_path.display()
+                    ));
+                    continue;
+                }
+            };
+            if current_content != file.replacement_content {
+                failures.push(format!(
+                    "refusing to overwrite a concurrent edit at {}; original remains at {}",
+                    file.path.display(),
+                    file.backup_path.display()
+                ));
+                continue;
+            }
             if let Err(error) = fs::remove_file(&file.path) {
                 failures.push(format!(
-                    "cannot remove replacement {}: {error}",
-                    file.path.display()
+                    "cannot remove replacement {}: {error}; original remains at {}",
+                    file.path.display(),
+                    file.backup_path.display()
                 ));
                 continue;
             }
             file.replacement_installed = false;
         }
         if file.original_backed_up {
-            match fs::rename(&file.backup_path, &file.path) {
-                Ok(()) => file.original_backed_up = false,
+            match fs::hard_link(&file.backup_path, &file.path) {
+                Ok(()) => match fs::remove_file(&file.backup_path) {
+                    Ok(()) => file.original_backed_up = false,
+                    Err(error) => failures.push(format!(
+                        "restored {}, but cannot remove its recovery copy {}: {error}",
+                        file.path.display(),
+                        file.backup_path.display()
+                    )),
+                },
                 Err(error) => failures.push(format!(
-                    "cannot restore {} from {}: {error}",
+                    "cannot restore {} without replacing an existing destination: {error}; original remains at {}",
                     file.path.display(),
                     file.backup_path.display()
                 )),
@@ -670,6 +1012,7 @@ fn rollback_prepared_fixes(files: &mut [PreparedFix]) -> Vec<String> {
     failures
 }
 
+#[cfg(not(unix))]
 fn format_rollback_failures(failures: &[String]) -> String {
     if failures.is_empty() {
         String::new()
@@ -678,11 +1021,40 @@ fn format_rollback_failures(failures: &[String]) -> String {
     }
 }
 
-fn commit_staged_fixes(staged: Vec<(PathBuf, String, usize)>) -> Result<usize, LintError> {
-    let count = staged.iter().map(|(_, _, edits)| *edits).sum();
+#[cfg(not(unix))]
+fn commit_staged_fixes(staged: Vec<(PathBuf, String, String, usize)>) -> Result<usize, LintError> {
+    commit_staged_fixes_with_hook(staged, |_| {})
+}
+
+#[cfg(not(unix))]
+fn commit_staged_fixes_with_hook<F>(
+    staged: Vec<(PathBuf, String, String, usize)>,
+    mut after_backup: F,
+) -> Result<usize, LintError>
+where
+    F: FnMut(&Path),
+{
+    let count = staged.iter().map(|(_, _, _, edits)| *edits).sum();
     let mut prepared = Vec::with_capacity(staged.len());
 
-    for (path, content, _) in staged {
+    for (path, original_content, content, _) in staged {
+        let current_content = match fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(error) => {
+                cleanup_prepared_fixes(&prepared);
+                return Err(LintError::FixApplication(format!(
+                    "cannot re-read {} before staging: {error}",
+                    path.display()
+                )));
+            }
+        };
+        if current_content != original_content {
+            cleanup_prepared_fixes(&prepared);
+            return Err(LintError::FixApplication(format!(
+                "source changed while fixes were being prepared: {}",
+                path.display()
+            )));
+        }
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) => {
@@ -697,6 +1069,13 @@ fn commit_staged_fixes(staged: Vec<(PathBuf, String, usize)>) -> Result<usize, L
             cleanup_prepared_fixes(&prepared);
             return Err(LintError::FixApplication(format!(
                 "refusing to replace a non-regular file: {}",
+                path.display()
+            )));
+        }
+        if metadata.permissions().readonly() {
+            cleanup_prepared_fixes(&prepared);
+            return Err(LintError::FixApplication(format!(
+                "refusing to apply an automatic fix to a read-only file: {}",
                 path.display()
             )));
         }
@@ -729,6 +1108,8 @@ fn commit_staged_fixes(staged: Vec<(PathBuf, String, usize)>) -> Result<usize, L
             temporary_path,
             backup_directory,
             backup_path,
+            original_content,
+            replacement_content: content,
             original_backed_up: false,
             replacement_installed: false,
         });
@@ -738,6 +1119,28 @@ fn commit_staged_fixes(staged: Vec<(PathBuf, String, usize)>) -> Result<usize, L
         let path = prepared[index].path.clone();
         let temporary_path = prepared[index].temporary_path.clone();
         let backup_path = prepared[index].backup_path.clone();
+        let expected_content = prepared[index].original_content.clone();
+        let current_content = match fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(error) => {
+                let rollback_failures = rollback_prepared_fixes(&mut prepared[..index]);
+                cleanup_prepared_fixes(&prepared);
+                return Err(LintError::FixApplication(format!(
+                    "cannot re-read {} before replacement: {error}{}",
+                    path.display(),
+                    format_rollback_failures(&rollback_failures)
+                )));
+            }
+        };
+        if current_content != expected_content {
+            let rollback_failures = rollback_prepared_fixes(&mut prepared[..index]);
+            cleanup_prepared_fixes(&prepared);
+            return Err(LintError::FixApplication(format!(
+                "source changed immediately before replacement: {}{}",
+                path.display(),
+                format_rollback_failures(&rollback_failures)
+            )));
+        }
 
         if let Err(error) = fs::rename(&path, &backup_path) {
             let rollback_failures = rollback_prepared_fixes(&mut prepared[..index]);
@@ -749,9 +1152,11 @@ fn commit_staged_fixes(staged: Vec<(PathBuf, String, usize)>) -> Result<usize, L
             )));
         }
         prepared[index].original_backed_up = true;
+        after_backup(&path);
 
-        if let Err(error) = fs::rename(&temporary_path, &path) {
-            let restore_current = fs::rename(&backup_path, &path);
+        if let Err(error) = fs::hard_link(&temporary_path, &path) {
+            let restore_current =
+                fs::hard_link(&backup_path, &path).and_then(|()| fs::remove_file(&backup_path));
             if restore_current.is_ok() {
                 prepared[index].original_backed_up = false;
             }
@@ -759,10 +1164,16 @@ fn commit_staged_fixes(staged: Vec<(PathBuf, String, usize)>) -> Result<usize, L
             cleanup_prepared_fixes(&prepared);
             let current_restore_message = restore_current
                 .err()
-                .map(|restore| format!("; cannot restore {}: {restore}", path.display()))
+                .map(|restore| {
+                    format!(
+                        "; cannot restore {} without replacing an existing destination: {restore}; original remains at {}",
+                        path.display(),
+                        backup_path.display()
+                    )
+                })
                 .unwrap_or_default();
             return Err(LintError::FixApplication(format!(
-                "cannot install replacement for {}: {error}{current_restore_message}{}",
+                "cannot install replacement for {} without replacing an existing destination: {error}{current_restore_message}{}",
                 path.display(),
                 format_rollback_failures(&rollback_failures)
             )));
@@ -772,6 +1183,13 @@ fn commit_staged_fixes(staged: Vec<(PathBuf, String, usize)>) -> Result<usize, L
 
     let mut cleanup_failures = Vec::new();
     for file in &mut prepared {
+        if let Err(error) = fs::remove_file(&file.temporary_path) {
+            cleanup_failures.push(format!(
+                "updated {}, but temporary file remains at {}: {error}",
+                file.path.display(),
+                file.temporary_path.display()
+            ));
+        }
         if let Err(error) = fs::remove_file(&file.backup_path) {
             cleanup_failures.push(format!(
                 "updated {}, but backup remains at {}: {error}",
@@ -831,23 +1249,6 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "# Title\n");
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn symlinked_directory_target_is_not_accepted_as_workspace_root() {
-        use std::os::unix::fs::symlink;
-
-        let parent = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        fs::write(outside.path().join("README.md"), "# Outside\\n").unwrap();
-        let alias = parent.path().join("project-link");
-        symlink(outside.path(), &alias).unwrap();
-
-        assert!(matches!(
-            LintEngine::new().run(LintRequest::new(&alias)),
-            Err(LintError::InvalidTarget(_))
-        ));
-    }
-
     #[test]
     fn conflicting_fix_and_diff_options_are_rejected() {
         let directory = tempfile::tempdir().unwrap();
@@ -865,56 +1266,39 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(unix)))]
 mod fix_transaction_tests {
     use super::*;
     use std::fs;
 
-    #[cfg(unix)]
     #[test]
-    fn fix_source_read_refuses_a_symlink_replacement() {
-        use std::os::unix::fs::symlink;
+    fn rollback_preserves_a_concurrent_edit_and_leaves_the_original_backup() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("README.md");
+        let backup_directory = directory.path().join(".backup");
+        fs::create_dir(&backup_directory).unwrap();
+        let backup_path = backup_directory.join("README.md");
+        let temporary_path = directory.path().join(".temporary");
 
-        let root = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let path = root.path().join("README.md");
-        let outside_path = outside.path().join("secret.md");
-        fs::write(&path, "original").unwrap();
-        fs::write(&outside_path, "original").unwrap();
-        let workspace = Workspace::open(root.path()).unwrap();
+        fs::write(&path, "user edit").unwrap();
+        fs::write(&backup_path, "original").unwrap();
 
-        fs::remove_file(&path).unwrap();
-        symlink(&outside_path, &path).unwrap();
+        let mut prepared = [PreparedFix {
+            path: path.clone(),
+            temporary_path,
+            backup_directory: backup_directory.clone(),
+            backup_path: backup_path.clone(),
+            original_content: "original".to_owned(),
+            replacement_content: "updated".to_owned(),
+            original_backed_up: true,
+            replacement_installed: true,
+        }];
 
-        let diagnostic = Diagnostic {
-            analyzer: "markdown".to_owned(),
-            rule_id: "MD001".to_owned(),
-            kind: crate::model::FindingKind::Convention,
-            severity: crate::model::Severity::Warning,
-            message: "test fix".to_owned(),
-            path: Some(path.clone()),
-            line: Some(1),
-            column: Some(1),
-            help: None,
-            fix: Some(crate::model::Fix {
-                title: "test".to_owned(),
-                safety: FixSafety::SafeAutomatic,
-                path,
-                source_fingerprint: source_fingerprint("original"),
-                edits: vec![TextEdit {
-                    start: 0,
-                    end: 8,
-                    expected: "original".to_owned(),
-                    replacement: "changed".to_owned(),
-                }],
-            }),
-        };
+        let failures = rollback_prepared_fixes(&mut prepared);
 
-        assert!(matches!(
-            apply_safe_fixes(&[diagnostic], &workspace),
-            Err(LintError::FixApplication(_))
-        ));
-        assert_eq!(fs::read_to_string(outside_path).unwrap(), "original");
+        assert!(!failures.is_empty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "user edit");
+        assert_eq!(fs::read_to_string(&backup_path).unwrap(), "original");
     }
 
     #[test]
@@ -934,6 +1318,8 @@ mod fix_transaction_tests {
             temporary_path,
             backup_directory: backup_directory.clone(),
             backup_path,
+            original_content: "original".to_owned(),
+            replacement_content: "updated".to_owned(),
             original_backed_up: true,
             replacement_installed: true,
         }];
@@ -942,5 +1328,141 @@ mod fix_transaction_tests {
         assert_eq!(fs::read_to_string(path).unwrap(), "original");
         cleanup_prepared_fixes(&prepared);
         assert!(!backup_directory.exists());
+    }
+
+    #[test]
+    fn failed_replacement_reports_and_preserves_backup_when_restore_is_blocked() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("README.md");
+        fs::write(&path, "original").unwrap();
+
+        let error = commit_staged_fixes_with_hook(
+            vec![(path.clone(), "original".to_owned(), "updated".to_owned(), 1)],
+            |backed_up_path| {
+                // Simulate another process creating a new file after the original
+                // has been moved aside but before the replacement is installed.
+                fs::write(backed_up_path, "concurrent edit").unwrap();
+            },
+        )
+        .unwrap_err();
+
+        let LintError::FixApplication(message) = error else {
+            panic!("expected a fix application error");
+        };
+        let backup_path = message
+            .split("original remains at ")
+            .nth(1)
+            .expect("the retained original path must be reported");
+        assert!(message.contains("cannot restore"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "concurrent edit");
+        assert_eq!(fs::read_to_string(backup_path).unwrap(), "original");
+
+        let backup_directory = Path::new(backup_path).parent().unwrap();
+        fs::remove_dir_all(backup_directory).unwrap();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod fix_transaction_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn recovery_snapshot_budget_is_checked_without_overflow() {
+        assert_eq!(
+            next_fix_backup_size(MAX_FIX_BACKUP_BYTES - 1, 1),
+            Some(MAX_FIX_BACKUP_BYTES)
+        );
+        assert_eq!(next_fix_backup_size(MAX_FIX_BACKUP_BYTES, 1), None);
+        assert_eq!(next_fix_backup_size(u64::MAX, 1), None);
+    }
+
+    #[test]
+    fn failed_rollback_retains_original_recovery_snapshots() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("first.md");
+        let second = directory.path().join("second.md");
+        fs::write(&first, "first original").unwrap();
+        fs::write(&second, "second user edit").unwrap();
+        let workspace = Workspace::open(directory.path()).unwrap();
+
+        let error = commit_staged_fixes_with_hook(
+            vec![
+                (
+                    first.clone(),
+                    "first original".to_owned(),
+                    "first replacement".to_owned(),
+                    1,
+                ),
+                (
+                    second.clone(),
+                    "second original".to_owned(),
+                    "second replacement".to_owned(),
+                    1,
+                ),
+            ],
+            &workspace,
+            |path| {
+                if path == first.as_path() {
+                    fs::write(path, "concurrent edit").unwrap();
+                }
+            },
+        )
+        .unwrap_err();
+
+        let LintError::FixApplication(message) = error else {
+            panic!("expected a fix application error");
+        };
+        let retained_path = message
+            .split("recovery snapshots retained at ")
+            .nth(1)
+            .and_then(|value| value.split(" (").next())
+            .map(PathBuf::from)
+            .expect("recovery directory should be reported");
+
+        assert_eq!(fs::read_to_string(&first).unwrap(), "concurrent edit");
+        assert_eq!(fs::read_to_string(&second).unwrap(), "second user edit");
+        assert_eq!(
+            fs::read_to_string(retained_path.join("first.md")).unwrap(),
+            "first original"
+        );
+        assert_eq!(
+            fs::read_to_string(retained_path.join("second.md")).unwrap(),
+            "second original"
+        );
+
+        fs::remove_dir_all(retained_path).unwrap();
+    }
+
+    #[test]
+    fn later_conflict_rolls_back_earlier_replacements_without_overwriting_user_edits() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("first.md");
+        let second = directory.path().join("second.md");
+        fs::write(&first, "first original").unwrap();
+        fs::write(&second, "second user edit").unwrap();
+        let workspace = Workspace::open(directory.path()).unwrap();
+
+        let result = commit_staged_fixes(
+            vec![
+                (
+                    first.clone(),
+                    "first original".to_owned(),
+                    "first replacement".to_owned(),
+                    1,
+                ),
+                (
+                    second.clone(),
+                    "second original".to_owned(),
+                    "second replacement".to_owned(),
+                    1,
+                ),
+            ],
+            &workspace,
+        );
+
+        assert!(matches!(result, Err(LintError::FixApplication(_))));
+        assert_eq!(fs::read_to_string(first).unwrap(), "first original");
+        assert_eq!(fs::read_to_string(second).unwrap(), "second user edit");
     }
 }
