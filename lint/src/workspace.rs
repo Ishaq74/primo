@@ -741,11 +741,17 @@ impl Workspace {
             }
         };
         let replacement_identity = FileIdentity::from_metadata(&replacement_metadata);
-        let named_temporary = Self::open_unix_child(
+        let named_temporary = match Self::open_unix_child(
             &directory,
             std::ffi::OsStr::from_bytes(temporary_name.as_bytes()),
             false,
-        )?;
+        ) {
+            Ok(file) => file,
+            Err(error) => {
+                let _ = unlinkat_if_same_file(&directory, &temporary_name, &temporary);
+                return Err(error);
+            }
+        };
         let named_temporary_metadata = match named_temporary.metadata() {
             Ok(metadata) => metadata,
             Err(error) => {
