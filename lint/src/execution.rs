@@ -1728,20 +1728,29 @@ edition = "2021"
             1024,
         )
         .unwrap();
-        let arguments = cargo_arguments(&request);
-        let separator = arguments
+        let intent = ExecutionLaunchIntent::from(&request);
+        let mut environment = CargoEnvironment::new(directory.path()).unwrap();
+        let prepared = environment.prepare_launch(&intent).unwrap();
+        let separator = prepared
+            .arguments
             .iter()
             .position(|argument| argument == OsStr::new("--"))
             .unwrap();
-        let manifest = arguments
+        let manifest = prepared
+            .arguments
             .iter()
             .position(|argument| argument == OsStr::new("--manifest-path"))
             .unwrap();
         assert!(manifest < separator);
         assert_eq!(
-            PathBuf::from(arguments[manifest + 1].clone()),
+            PathBuf::from(prepared.arguments[manifest + 1].clone()),
             fs::canonicalize(directory.path().join("Cargo.toml")).unwrap()
         );
+        assert_eq!(
+            prepared.environment.get(OsStr::new("CARGO_NET_OFFLINE")),
+            Some(&OsString::from("true"))
+        );
+        assert!(prepared.environment.contains_key(OsStr::new("CARGO_TARGET_DIR")));
     }
 
     #[test]
