@@ -2822,7 +2822,14 @@ impl CgroupExecutionGuard {
         let parent = parent.try_clone().map_err(CgroupExecutionGuardError::CloneParent)?;
         let execution = create_cgroup_child(&parent, &name)
             .map_err(CgroupExecutionGuardError::Create)?;
-        Ok(Self { parent, execution, name, limits, limits_applied: false, removed: false })
+        Ok(Self {
+            parent,
+            execution,
+            name,
+            limits,
+            limits_applied: false,
+            removed: false,
+        })
     }
 
     /// Apply both resource limits and mark the leaf launch-ready only after read-back.
@@ -2832,7 +2839,8 @@ impl CgroupExecutionGuard {
             return Err(CgroupExecutionGuardError::AlreadyRemoved);
         }
         self.limits_applied = false;
-        self.limits.apply_and_verify(&self.execution)
+        self.limits
+            .apply_and_verify(&self.execution)
             .map_err(CgroupExecutionGuardError::Limits)?;
         self.limits_applied = true;
         Ok(())
@@ -2880,7 +2888,11 @@ fn execution_parent_is_ready(readiness: &CgroupControllerReadiness) -> bool {
 #[derive(Debug)]
 pub(crate) enum CgroupExecutionGuardError {
     Readiness(CgroupControllerReadinessError),
-    ParentNotReady { cgroup_type: String, process_count: usize, enabled_controllers: Vec<String> },
+    ParentNotReady {
+        cgroup_type: String,
+        process_count: usize,
+        enabled_controllers: Vec<String>,
+    },
     CloneParent(io::Error),
     Create(CgroupChildCreateError),
     Limits(CgroupLimitApplyError),
@@ -2894,14 +2906,23 @@ impl std::fmt::Display for CgroupExecutionGuardError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Readiness(source) => write!(formatter, "checking execution parent readiness: {source}"),
-            Self::ParentNotReady { cgroup_type, process_count, enabled_controllers } => write!(formatter, "execution parent is not ready (type={cgroup_type:?}, processes={process_count}, enabled controllers={enabled_controllers:?})"),
+            Self::ParentNotReady {
+                cgroup_type,
+                process_count,
+                enabled_controllers,
+            } => write!(
+                formatter,
+                "execution parent is not ready (type={cgroup_type:?}, processes={process_count}, enabled controllers={enabled_controllers:?})"
+            ),
             Self::CloneParent(source) => write!(formatter, "retaining execution parent handle: {source}"),
             Self::Create(source) => write!(formatter, "creating execution cgroup: {source}"),
             Self::Limits(source) => write!(formatter, "applying execution cgroup limits: {source}"),
             Self::Kill(source) => write!(formatter, "killing and waiting for execution cgroup: {source}"),
             Self::Remove(source) => write!(formatter, "removing execution cgroup: {source}"),
             Self::AlreadyRemoved => formatter.write_str("execution cgroup has already been removed"),
-            Self::LimitsNotVerified => formatter.write_str("execution cgroup limits have not been verified; launch is forbidden"),
+            Self::LimitsNotVerified => formatter.write_str(
+                "execution cgroup limits have not been verified; launch is forbidden",
+            ),
         }
     }
 }
@@ -2927,6 +2948,7 @@ impl std::error::Error for CgroupExecutionGuardError {
 pub(crate) struct CgroupSandboxLifecycle {
     management: CgroupManagementGuard,
     controllers: Option<CgroupControllerLease>,
+    controllers_ready: bool,
     execution: Option<CgroupExecutionGuard>,
 }
 
@@ -2940,6 +2962,7 @@ impl CgroupSandboxLifecycle {
         Ok(Self {
             management,
             controllers: None,
+            controllers_ready: false,
             execution: None,
         })
     }
@@ -2971,6 +2994,7 @@ impl CgroupSandboxLifecycle {
         match enable_required_cgroup_controllers(self.management.parent_directory()) {
             Ok(lease) if lease.owns_required_controllers() => {
                 self.controllers = Some(lease);
+                self.controllers_ready = true;
                 Ok(())
             }
             Ok(lease) => {
@@ -2990,9 +3014,9 @@ impl CgroupSandboxLifecycle {
         execution_name: CgroupChildName,
         limits: CgroupLimitPlan,
     ) -> Result<(), CgroupSandboxLifecycleError> {
-        if self.controllers.is_none() {
+        if !self.controllers_ready {
             return Err(CgroupSandboxLifecycleError::InvalidState(
-                "controller lease must be held before creating the execution cgroup",
+                "full ownership of both controller activations must be verified before creating the execution cgroup",
             ));
         }
         if self.execution.is_some() {
@@ -3047,8 +3071,10 @@ impl CgroupSandboxLifecycle {
                 .map_err(CgroupSandboxLifecycleError::Controllers)?;
         }
         self.controllers = None;
+        self.controllers_ready = false;
 
-        self.management.restore_supervisor_and_remove()
+        self.management
+            .restore_supervisor_and_remove()
             .map_err(CgroupSandboxLifecycleError::Management)
     }
 }
