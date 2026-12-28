@@ -2785,6 +2785,120 @@ impl std::fmt::Display for CgroupManagementParentPreflightError {
 
 impl std::error::Error for CgroupManagementParentPreflightError {}
 
+/// Owns one execution leaf below the delegated parent.
+///
+/// The supervisor remains in the sibling management cgroup. The delegated
+/// parent distributes memory/pids to both children, while this leaf receives
+/// the concrete limits and contains only sandbox processes.
+pub(crate) struct CgroupExecutionGuard {
+    parent: File,
+    execution: File,
+    name: CgroupChildName,
+    limits: CgroupLimitPlan,
+    limits_applied: bool,
+}
+
+impl CgroupExecutionGuard {
+    /// Create an empty execution child only after controller activation is verified.
+    pub(crate) fn create(
+        parent: &File,
+        name: CgroupChildName,
+        limits: CgroupLimitPlan,
+    ) -> Result<Self, CgroupExecutionGuardError> {
+        let readiness = probe_cgroup_controller_readiness(parent)
+            .map_err(CgroupExecutionGuardError::Readiness)?;
+        if !execution_parent_is_ready(&readiness) {
+            return Err(CgroupExecutionGuardError::ParentNotReady {
+                cgroup_type: readiness.cgroup_type,
+                process_count: readiness.process_count,
+                enabled_controllers: readiness.enabled_for_children.into_iter().collect(),
+            });
+        }
+        let parent = parent.try_clone().map_err(CgroupExecutionGuardError::CloneParent)?;
+        let execution = create_cgroup_child(&parent, &name)
+            .map_err(CgroupExecutionGuardError::Create)?;
+        Ok(Self { parent, execution, name, limits, limits_applied: false })
+    }
+
+    /// Apply both resource limits and mark the leaf launch-ready only after read-back.
+    /// A failed partial write leaves the guard intact; retrying writes the same values.
+    pub(crate) fn apply_limits(&mut self) -> Result<(), CgroupExecutionGuardError> {
+        self.limits_applied = false;
+        self.limits.apply_and_verify(&self.execution)
+            .map_err(CgroupExecutionGuardError::Limits)?;
+        self.limits_applied = true;
+        Ok(())
+    }
+
+    pub(crate) fn is_launch_ready(&self) -> bool {
+        self.limits_applied
+    }
+
+    pub(crate) fn directory(&self) -> &File {
+        &self.execution
+    }
+
+    /// Kill every process in the leaf, wait for populated=0, then remove it.
+    /// Any failure preserves the guard so the caller can retry cleanup.
+    pub(crate) fn kill_and_remove(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<(), CgroupExecutionGuardError> {
+        verify_cgroup_child_handle_identity(&self.parent, &self.name, &self.execution)
+            .map_err(CgroupExecutionGuardError::Remove)?;
+        kill_cgroup_processes_and_wait(&self.execution, timeout)
+            .map_err(CgroupExecutionGuardError::Kill)?;
+        remove_empty_cgroup_child(&self.parent, &self.name)
+            .map_err(CgroupExecutionGuardError::Remove)?;
+        Ok(())
+    }
+}
+
+fn execution_parent_is_ready(readiness: &CgroupControllerReadiness) -> bool {
+    readiness.cgroup_type == "domain"
+        && readiness.process_count == 0
+        && readiness.required_controllers_already_enabled()
+}
+
+#[derive(Debug)]
+pub(crate) enum CgroupExecutionGuardError {
+    Readiness(CgroupControllerReadinessError),
+    ParentNotReady { cgroup_type: String, process_count: usize, enabled_controllers: Vec<String> },
+    CloneParent(io::Error),
+    Create(CgroupChildCreateError),
+    Limits(CgroupLimitApplyError),
+    Kill(CgroupKillError),
+    Remove(CgroupChildRemoveError),
+}
+
+impl std::fmt::Display for CgroupExecutionGuardError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Readiness(source) => write!(formatter, "checking execution parent readiness: {source}"),
+            Self::ParentNotReady { cgroup_type, process_count, enabled_controllers } => write!(formatter, "execution parent is not ready (type={cgroup_type:?}, processes={process_count}, enabled controllers={enabled_controllers:?})"),
+            Self::CloneParent(source) => write!(formatter, "retaining execution parent handle: {source}"),
+            Self::Create(source) => write!(formatter, "creating execution cgroup: {source}"),
+            Self::Limits(source) => write!(formatter, "applying execution cgroup limits: {source}"),
+            Self::Kill(source) => write!(formatter, "killing and waiting for execution cgroup: {source}"),
+            Self::Remove(source) => write!(formatter, "removing execution cgroup: {source}"),
+        }
+    }
+}
+
+impl std::error::Error for CgroupExecutionGuardError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Readiness(source) => Some(source),
+            Self::CloneParent(source) => Some(source),
+            Self::Create(source) => Some(source),
+            Self::Limits(source) => Some(source),
+            Self::Kill(source) => Some(source),
+            Self::Remove(source) => Some(source),
+            Self::ParentNotReady { .. } => None,
+        }
+    }
+}
+
 /// Where the current supervisor is known to reside during management setup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SupervisorCgroupLocation {
@@ -5421,6 +5535,20 @@ mod tests {
         )
         .is_err());
         assert!(!PathBuf::from(format!("/proc/{child_pid}")).exists());
+    }
+
+    #[test]
+    fn execution_parent_requires_empty_domain_with_both_controllers_enabled() {
+        let readiness = |cgroup_type: &str, process_count: usize, enabled: &[&str]| CgroupControllerReadiness {
+            cgroup_type: cgroup_type.to_owned(),
+            process_count,
+            available_controllers: ["memory".to_owned(), "pids".to_owned()].into(),
+            enabled_for_children: enabled.iter().map(|value| (*value).to_owned()).collect(),
+        };
+        assert!(execution_parent_is_ready(&readiness("domain", 0, &["memory", "pids"])));
+        assert!(!execution_parent_is_ready(&readiness("domain", 1, &["memory", "pids"])));
+        assert!(!execution_parent_is_ready(&readiness("threaded", 0, &["memory", "pids"])));
+        assert!(!execution_parent_is_ready(&readiness("domain", 0, &["memory"])));
     }
 
     #[test]
