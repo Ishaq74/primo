@@ -5,9 +5,7 @@
 //! still execute with the host user's filesystem and network permissions in
 //! the local profile; platform isolation is a separate layer.
 
-use crate::security::{
-    BackendCapabilities, ExecutionDecision, ExternalOperation, IsolationRequirements,
-};
+use crate::security::{BackendCapabilities, ExecutionDecision, ExternalOperation};
 use std::{
     collections::BTreeMap,
     env,
@@ -26,12 +24,12 @@ use std::{
 use tempfile::TempDir;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ExternalProgram {
+pub(crate) enum ExternalProgram {
     Cargo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EnvironmentPolicy {
+pub(crate) enum EnvironmentPolicy {
     CargoAllowlist,
 }
 
@@ -47,7 +45,7 @@ impl CancellationToken {
         self.0.store(true, Ordering::SeqCst);
     }
 
-    fn is_cancelled(&self) -> bool {
+    pub(crate) fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
 }
@@ -62,6 +60,57 @@ pub(crate) struct ExecutionRequest {
     timeout: Duration,
     max_output_bytes: usize,
     cancellation: CancellationToken,
+}
+
+/// Immutable, typed description of the requested Cargo launch.
+///
+/// This is intent, not yet a host-resolved command: the backend must resolve
+/// trusted executables and map every host path into its own mount namespace.
+#[derive(Debug, Clone)]
+pub(crate) struct ExecutionLaunchIntent {
+    pub(crate) operation: ExternalOperation,
+    pub(crate) program: ExternalProgram,
+    pub(crate) arguments: Vec<OsString>,
+    pub(crate) manifest_path: PathBuf,
+    pub(crate) environment: EnvironmentPolicy,
+    pub(crate) timeout: Duration,
+    pub(crate) max_output_bytes: usize,
+    pub(crate) cancellation: CancellationToken,
+}
+
+impl From<&ExecutionRequest> for ExecutionLaunchIntent {
+    fn from(request: &ExecutionRequest) -> Self {
+        Self {
+            operation: request.operation,
+            program: request.program,
+            arguments: request.arguments.clone(),
+            manifest_path: request.manifest_path.clone(),
+            environment: request.environment,
+            timeout: request.timeout,
+            max_output_bytes: request.max_output_bytes,
+            cancellation: request.cancellation.clone(),
+        }
+    }
+}
+
+impl ExecutionLaunchIntent {
+    fn validate(&self, decision: &ExecutionDecision) -> Result<(), ExecutionError> {
+        if self.operation != decision.operation()
+            || !self.manifest_path.is_absolute()
+            || self.arguments.iter().any(|argument| argument.is_empty())
+            || self.timeout.is_zero()
+            || self.max_output_bytes == 0
+        {
+            return Err(ExecutionError::InvalidDecision);
+        }
+        match (self.program, self.environment) {
+            (ExternalProgram::Cargo, EnvironmentPolicy::CargoAllowlist) => {}
+        }
+        if self.cancellation.is_cancelled() {
+            return Err(ExecutionError::Cancelled);
+        }
+        Ok(())
+    }
 }
 
 impl ExecutionRequest {
@@ -107,7 +156,7 @@ pub(crate) struct ProcessStatus {
 }
 
 impl ProcessStatus {
-    fn from_exit_status(status: std::process::ExitStatus) -> Self {
+    pub(crate) fn from_exit_status(status: std::process::ExitStatus) -> Self {
         #[cfg(unix)]
         use std::os::unix::process::ExitStatusExt;
 
@@ -217,20 +266,21 @@ pub(crate) trait ProcessRunner: Send + Sync {
     fn run(&self, request: &ExecutionRequest) -> Result<ExecutionOutput, ExecutionError>;
 }
 
-/// OS backends own the isolation boundary and process launch for restricted
-/// operations. They must activate and verify every requested control before
-/// delegating process creation to the supplied runner.
+/// OS backends own the complete isolation boundary and process lifecycle for
+/// restricted operations. They must prepare and launch the final command inside
+/// that boundary; the broker's host process runner is deliberately unavailable.
 pub(crate) trait SandboxBackend: Send + Sync {
     /// Return the backend's current evidence, not merely platform support.
     fn capabilities(&self) -> BackendCapabilities;
 
-    /// Run only after all requested controls are active and verified. A backend
-    /// must fail closed and must never call the runner after partial setup.
+    /// Prepare, launch, supervise, and tear down an isolated execution.
+    ///
+    /// Implementations must fail closed: they must not launch the host command
+    /// as a fallback if any setup or verification step fails.
     fn execute(
         &self,
-        request: &ExecutionRequest,
-        runner: &dyn ProcessRunner,
-        requirements: IsolationRequirements,
+        intent: &ExecutionLaunchIntent,
+        decision: &ExecutionDecision,
     ) -> Result<ExecutionOutput, ExecutionError>;
 }
 
@@ -255,6 +305,25 @@ impl ExecutionBroker {
         Self {
             runner: Box::new(runner),
             sandbox_backend: None,
+        }
+    }
+
+    /// Construct the production broker with an explicitly supplied sandbox backend.
+    ///
+    /// The ordinary local runner remains available only for operations whose
+    /// policy does not require the sandbox. Restricted operations are routed
+    /// exclusively through the backend and fail closed when its capabilities
+    /// do not satisfy the decision.
+    pub(crate) fn system_with_sandbox_backend(
+        project_root: &Path,
+        sandbox_backend: impl SandboxBackend + 'static,
+    ) -> Self {
+        Self {
+            runner: Box::new(SystemProcessRunner {
+                project_root: project_root.to_path_buf(),
+                environment: Mutex::new(None),
+            }),
+            sandbox_backend: Some(Box::new(sandbox_backend)),
         }
     }
 
@@ -286,13 +355,15 @@ impl ExecutionBroker {
             if !backend.capabilities().satisfies(requirements) {
                 return Err(ExecutionError::SandboxCapabilitiesUnverified);
             }
-            return backend.execute(&request, self.runner.as_ref(), requirements);
+            let intent = ExecutionLaunchIntent::from(&request);
+            intent.validate(decision)?;
+            return backend.execute(&intent, decision);
         }
         self.runner.run(&request)
     }
 }
 
-struct CargoEnvironment {
+pub(crate) struct CargoEnvironment {
     home_path: PathBuf,
     target_base: PathBuf,
     target_directories: BTreeMap<PathBuf, TempDir>,
@@ -302,8 +373,19 @@ struct CargoEnvironment {
     _home: TempDir,
 }
 
+/// Host-resolved Cargo inputs shared by the local runner and Linux sandbox.
+/// Paths remain host paths here; the sandbox backend must map them through its
+/// own pinned mount plan before constructing Bubblewrap arguments.
+#[derive(Debug, Clone)]
+pub(crate) struct PreparedCargoLaunch {
+    pub(crate) executable: PathBuf,
+    pub(crate) arguments: Vec<OsString>,
+    pub(crate) working_directory: PathBuf,
+    pub(crate) environment: BTreeMap<OsString, OsString>,
+}
+
 impl CargoEnvironment {
-    fn new(project_root: &Path) -> Result<Self, ExecutionError> {
+    pub(crate) fn new(project_root: &Path) -> Result<Self, ExecutionError> {
         let project_root = canonical_project_root(project_root)?;
         let host_path = env::var_os("PATH").unwrap_or_default();
         let host_home = env::var_os("HOME")
@@ -580,6 +662,52 @@ impl CargoEnvironment {
 }
 
 impl CargoEnvironment {
+    /// Resolve a typed launch intent using the same isolated Cargo home,
+    /// toolchain allowlist, and per-project target directory as the local runner.
+    pub(crate) fn prepare_launch(
+        &mut self,
+        intent: &ExecutionLaunchIntent,
+    ) -> Result<PreparedCargoLaunch, ExecutionError> {
+        if intent.program != ExternalProgram::Cargo {
+            return Err(ExecutionError::InvalidDecision);
+        }
+        let manifest_root = intent.manifest_path.parent().unwrap_or(&intent.manifest_path);
+        let target_directory = self.target_dir_for(manifest_root)?;
+        let executable = match intent.program {
+            ExternalProgram::Cargo => self.cargo.clone(),
+        };
+        let mut arguments = intent.arguments.clone();
+        let insertion = arguments
+            .iter()
+            .position(|argument| argument == OsStr::new("--"))
+            .unwrap_or(arguments.len());
+        arguments.splice(
+            insertion..insertion,
+            [
+                OsString::from("--manifest-path"),
+                intent.manifest_path.as_os_str().to_os_string(),
+            ],
+        );
+        let mut environment = self.variables.clone();
+        match intent.environment {
+            EnvironmentPolicy::CargoAllowlist => {
+                environment.insert(
+                    OsString::from("CARGO_TARGET_DIR"),
+                    target_directory.into_os_string(),
+                );
+            }
+        }
+        if intent.operation == ExternalOperation::CargoVerification {
+            environment.insert(OsString::from("CARGO_NET_OFFLINE"), OsString::from("true"));
+        }
+        Ok(PreparedCargoLaunch {
+            executable,
+            arguments,
+            working_directory: self.home_path.clone(),
+            environment,
+        })
+    }
+
     fn target_dir_for(&mut self, manifest_root: &Path) -> Result<PathBuf, ExecutionError> {
         let root =
             fs::canonicalize(manifest_root).map_err(|error| ExecutionError::Environment {
@@ -984,22 +1112,6 @@ struct SystemProcessRunner {
     environment: Mutex<Option<CargoEnvironment>>,
 }
 
-fn cargo_arguments(request: &ExecutionRequest) -> Vec<OsString> {
-    let mut arguments = request.arguments.clone();
-    let insertion = arguments
-        .iter()
-        .position(|argument| argument == OsStr::new("--"))
-        .unwrap_or(arguments.len());
-    arguments.splice(
-        insertion..insertion,
-        [
-            OsString::from("--manifest-path"),
-            request.manifest_path.as_os_str().to_os_string(),
-        ],
-    );
-    arguments
-}
-
 impl ProcessRunner for SystemProcessRunner {
     fn run(&self, request: &ExecutionRequest) -> Result<ExecutionOutput, ExecutionError> {
         if request.cancellation.is_cancelled() {
@@ -1016,34 +1128,18 @@ impl ProcessRunner for SystemProcessRunner {
             *guard = Some(CargoEnvironment::new(&self.project_root)?);
         }
         let environment = guard.as_mut().expect("environment initialized above");
-        let manifest_root = request
-            .manifest_path
-            .parent()
-            .unwrap_or(&request.manifest_path);
-        let target_directory = environment.target_dir_for(manifest_root)?;
-        let executable = match request.program {
-            ExternalProgram::Cargo => &environment.cargo,
-        };
+        let intent = ExecutionLaunchIntent::from(request);
+        let prepared = environment.prepare_launch(&intent)?;
 
-        let mut command = Command::new(executable);
+        let mut command = Command::new(&prepared.executable);
         command
-            .args(cargo_arguments(request))
-            .current_dir(&environment.home_path);
-        match request.environment {
-            EnvironmentPolicy::CargoAllowlist => {
-                command
-                    .env_clear()
-                    .envs(&environment.variables)
-                    .env("CARGO_TARGET_DIR", target_directory);
-            }
-        }
-        command
+            .args(&prepared.arguments)
+            .current_dir(&prepared.working_directory)
+            .env_clear()
+            .envs(&prepared.environment)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if request.operation == ExternalOperation::CargoVerification {
-            command.env("CARGO_NET_OFFLINE", "true");
-        }
 
         #[cfg(unix)]
         {
@@ -1167,6 +1263,26 @@ fn read_bounded<R: Read>(mut reader: R, limit: usize) -> std::io::Result<(Vec<u8
     Ok((captured, truncated))
 }
 
+#[cfg(test)]
+mod bounded_output_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn bounded_reader_retains_only_the_limit_and_marks_truncation() {
+        let (captured, truncated) = read_bounded(Cursor::new(b"abcdefgh"), 3).unwrap();
+        assert_eq!(captured, b"abc");
+        assert!(truncated);
+    }
+
+    #[test]
+    fn bounded_reader_does_not_mark_exact_limit_as_truncated() {
+        let (captured, truncated) = read_bounded(Cursor::new(b"abc"), 3).unwrap();
+        assert_eq!(captured, b"abc");
+        assert!(!truncated);
+    }
+}
+
 fn terminate_process_tree(child: &mut std::process::Child) {
     #[cfg(unix)]
     {
@@ -1239,6 +1355,7 @@ mod tests {
     struct FakeSandboxBackend {
         capabilities: BackendCapabilities,
         executed: Arc<AtomicBool>,
+        decisions: Arc<Mutex<Vec<ExecutionDecision>>>,
     }
 
     impl SandboxBackend for FakeSandboxBackend {
@@ -1248,15 +1365,33 @@ mod tests {
 
         fn execute(
             &self,
-            request: &ExecutionRequest,
-            runner: &dyn ProcessRunner,
-            requirements: IsolationRequirements,
+            intent: &ExecutionLaunchIntent,
+            decision: &ExecutionDecision,
         ) -> Result<ExecutionOutput, ExecutionError> {
-            if !self.capabilities.satisfies(requirements) {
+            if !self.capabilities.satisfies(decision.requirements()) {
                 return Err(ExecutionError::SandboxCapabilitiesUnverified);
             }
+            self.decisions.lock().unwrap().push(*decision);
+            assert_eq!(intent.operation, ExternalOperation::CargoVerification);
+            assert_eq!(intent.program, ExternalProgram::Cargo);
+            assert_eq!(intent.environment, EnvironmentPolicy::CargoAllowlist);
+            assert!(intent.manifest_path.is_absolute());
+            assert_eq!(intent.arguments, [OsString::from("check")]);
+            assert_eq!(intent.timeout, Duration::from_secs(5));
+            assert_eq!(intent.max_output_bytes, 1024);
+            assert!(!intent.cancellation.is_cancelled());
             self.executed.store(true, Ordering::SeqCst);
-            runner.run(request)
+            Ok(ExecutionOutput {
+                status: ProcessStatus {
+                    success: true,
+                    code: Some(0),
+                    signal: None,
+                },
+                stdout: b"isolated fake output".to_vec(),
+                stderr: Vec::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+            })
         }
     }
 
@@ -1301,6 +1436,7 @@ mod tests {
                 Activated, Verified, Verified, Verified, Verified, Verified,
             ),
             executed: Arc::clone(&executed),
+            decisions: Arc::new(Mutex::new(Vec::new())),
         };
         let broker = ExecutionBroker::with_sandbox_backend(
             FakeRunner {
@@ -1337,6 +1473,113 @@ edition = "2021"
         assert_eq!(
             broker.execute(&decision, request).unwrap_err(),
             ExecutionError::SandboxCapabilitiesUnverified,
+        );
+        assert!(!executed.load(Ordering::SeqCst));
+        assert!(requests.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn isolated_execution_is_owned_by_backend_not_host_runner() {
+        let executed = Arc::new(AtomicBool::new(false));
+        let received_decisions = Arc::new(Mutex::new(Vec::new()));
+        let broker = ExecutionBroker::system_with_sandbox_backend(
+            Path::new("."),
+            FakeSandboxBackend {
+                capabilities: verified_backend_capabilities(),
+                executed: Arc::clone(&executed),
+                decisions: Arc::clone(&received_decisions),
+            },
+        );
+        let limits = crate::security::ResourceLimits {
+            wall_time_seconds: 30,
+            max_output_bytes: 2048,
+            max_processes: 7,
+            max_memory_bytes: 256 * 1024 * 1024,
+            max_disk_bytes: 512 * 1024 * 1024,
+        };
+        let decision = SecurityPolicy::for_profile(SecurityProfile::Restricted)
+            .with_resource_limits(limits)
+            .authorize(
+                ExternalOperation::CargoVerification,
+                ExecutionPermission::Granted,
+                &verified_backend_capabilities(),
+            )
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("Cargo.toml"),
+            "[package]\nname = \"sandbox-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        let request = ExecutionRequest::cargo(
+            ExternalOperation::CargoVerification,
+            directory.path(),
+            &["check"],
+            5,
+            1024,
+        )
+        .unwrap();
+
+        let output = broker.execute(&decision, request).unwrap();
+
+        assert!(executed.load(Ordering::SeqCst));
+        let received = received_decisions.lock().unwrap();
+        assert_eq!(received.as_slice(), &[decision]);
+        assert_eq!(received[0].resource_limits(), limits);
+        assert_eq!(
+            received[0].network_policy(),
+            crate::security::NetworkPolicy::Deny
+        );
+        assert_eq!(
+            received[0].filesystem_scope(),
+            crate::security::FilesystemScope::WorkspaceOnly
+        );
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"isolated fake output");
+    }
+
+    #[test]
+    fn cancelled_isolated_intent_is_rejected_before_backend_dispatch() {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let executed = Arc::new(AtomicBool::new(false));
+        let broker = ExecutionBroker::with_sandbox_backend(
+            FakeRunner {
+                requests: Arc::clone(&requests),
+            },
+            FakeSandboxBackend {
+                capabilities: verified_backend_capabilities(),
+                executed: Arc::clone(&executed),
+                decisions: Arc::new(Mutex::new(Vec::new())),
+            },
+        );
+        let decision = SecurityPolicy::for_profile(SecurityProfile::Restricted)
+            .authorize(
+                ExternalOperation::CargoVerification,
+                ExecutionPermission::Granted,
+                &verified_backend_capabilities(),
+            )
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("Cargo.toml"),
+            "[package]\nname = \"cancelled-sandbox-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        let token = CancellationToken::new();
+        token.cancel();
+        let request = ExecutionRequest::cargo(
+            ExternalOperation::CargoVerification,
+            directory.path(),
+            &["check"],
+            5,
+            1024,
+        )
+        .unwrap()
+        .with_cancellation(token);
+
+        assert_eq!(
+            broker.execute(&decision, request).unwrap_err(),
+            ExecutionError::Cancelled
         );
         assert!(!executed.load(Ordering::SeqCst));
         assert!(requests.lock().unwrap().is_empty());
@@ -1485,20 +1728,29 @@ edition = "2021"
             1024,
         )
         .unwrap();
-        let arguments = cargo_arguments(&request);
-        let separator = arguments
+        let intent = ExecutionLaunchIntent::from(&request);
+        let mut environment = CargoEnvironment::new(directory.path()).unwrap();
+        let prepared = environment.prepare_launch(&intent).unwrap();
+        let separator = prepared
+            .arguments
             .iter()
             .position(|argument| argument == OsStr::new("--"))
             .unwrap();
-        let manifest = arguments
+        let manifest = prepared
+            .arguments
             .iter()
             .position(|argument| argument == OsStr::new("--manifest-path"))
             .unwrap();
         assert!(manifest < separator);
         assert_eq!(
-            PathBuf::from(arguments[manifest + 1].clone()),
+            PathBuf::from(prepared.arguments[manifest + 1].clone()),
             fs::canonicalize(directory.path().join("Cargo.toml")).unwrap()
         );
+        assert_eq!(
+            prepared.environment.get(OsStr::new("CARGO_NET_OFFLINE")),
+            Some(&OsString::from("true"))
+        );
+        assert!(prepared.environment.contains_key(OsStr::new("CARGO_TARGET_DIR")));
     }
 
     #[test]
