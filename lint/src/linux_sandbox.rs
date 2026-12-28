@@ -396,6 +396,40 @@ impl std::fmt::Display for CgroupChildNameError {
 
 impl std::error::Error for CgroupChildNameError {}
 
+/// Ensure the child name still identifies the directory handle retained at creation.
+/// The caller must exclusively control the parent between this check and removal.
+fn verify_cgroup_child_handle_identity(
+    parent: &File,
+    name: &CgroupChildName,
+    expected_child: &File,
+) -> Result<(), CgroupChildRemoveError> {
+    let mut expected = std::mem::MaybeUninit::<libc::stat>::uninit();
+    let mut named = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: fstat/fstatat initialize their output structures on success.
+    if unsafe { libc::fstat(expected_child.as_raw_fd(), expected.as_mut_ptr()) } != 0
+        || unsafe {
+            libc::fstatat(
+                parent.as_raw_fd(),
+                name.0.as_ptr(),
+                named.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } != 0
+    {
+        return Err(CgroupChildRemoveError::Io {
+            path: PathBuf::from(name.0.to_string_lossy().as_ref()),
+            source: io::Error::last_os_error(),
+        });
+    }
+    // SAFETY: both stat calls succeeded and initialized their structures.
+    let expected = unsafe { expected.assume_init() };
+    let named = unsafe { named.assume_init() };
+    if expected.st_dev != named.st_dev || expected.st_ino != named.st_ino {
+        return Err(CgroupChildRemoveError::EntryReplaced);
+    }
+    Ok(())
+}
+
 /// Create and open one child cgroup relative to a retained parent directory.
 ///
 /// This mutates cgroupfs by creating an empty child. The caller must
@@ -2828,6 +2862,7 @@ impl CgroupManagementGuard {
 
     /// Reconcile cached state against kernel-visible membership in both cgroups.
     pub(crate) fn reconcile(&mut self) -> Result<SupervisorCgroupLocation, CgroupManagementGuardError> {
+        self.location = SupervisorCgroupLocation::Unknown;
         let parent = read_process_members(&self.parent)
             .map_err(CgroupManagementGuardError::Readback)?;
         let management = read_process_members(&self.management)
@@ -2879,6 +2914,8 @@ impl CgroupManagementGuard {
                 return Err(CgroupManagementGuardError::InvalidState(self.location));
             }
         }
+        verify_cgroup_child_handle_identity(&self.parent, &self.name, &self.management)
+            .map_err(CgroupManagementGuardError::Remove)?;
         remove_empty_cgroup_child(&self.parent, &self.name)
             .map_err(CgroupManagementGuardError::Remove)?;
         self.location = SupervisorCgroupLocation::Removed;
