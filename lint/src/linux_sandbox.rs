@@ -2656,13 +2656,12 @@ pub(crate) fn move_current_process_to_management_cgroup(
         ));
     }
 
+    let readiness = probe_cgroup_controller_readiness(parent)
+        .map_err(CgroupManagementPlacementError::Readback)?;
     let parent_members = read_process_members(parent)
         .map_err(CgroupManagementPlacementError::Readback)?;
-    if !source_contains_only_current_process(&parent_members, process_id) {
-        return Err(CgroupManagementPlacementError::ParentNotExclusive {
-            process_ids: parent_members.into_iter().collect(),
-        });
-    }
+    validate_cgroup_management_parent(&readiness, &parent_members, process_id)
+        .map_err(CgroupManagementPlacementError::Preflight)?;
 
     let management_members = read_process_members(management)
         .map_err(CgroupManagementPlacementError::Readback)?;
@@ -2771,6 +2770,7 @@ pub(crate) enum CgroupManagementPlacementError {
     ParentNotExclusive { process_ids: Vec<u32> },
     ManagementNotEmpty { process_ids: Vec<u32> },
     ParentNotEmptyAfterMove { process_ids: Vec<u32> },
+    Preflight(CgroupManagementParentPreflightError),
     Placement(CgroupProcessPlacementError),
     Readback(CgroupControllerReadinessError),
     Rollback {
@@ -2794,6 +2794,7 @@ impl std::fmt::Display for CgroupManagementPlacementError {
                 formatter,
                 "delegated cgroup parent still contains processes after relocation: {process_ids:?}",
             ),
+            Self::Preflight(source) => write!(formatter, "validating delegated cgroup parent before supervisor relocation: {source}"),
             Self::Placement(source) => write!(formatter, "moving supervisor into management cgroup: {source}"),
             Self::Readback(source) => write!(formatter, "checking cgroup membership during supervisor relocation: {source}"),
             Self::Rollback { cause, rollback } => write!(
@@ -2807,6 +2808,7 @@ impl std::fmt::Display for CgroupManagementPlacementError {
 impl std::error::Error for CgroupManagementPlacementError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::Preflight(source) => Some(source),
             Self::Placement(source) => Some(source),
             Self::Readback(source) => Some(source),
             Self::Rollback { cause, .. } => Some(cause.as_ref()),
