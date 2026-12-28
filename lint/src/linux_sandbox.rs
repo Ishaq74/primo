@@ -2767,7 +2767,6 @@ fn read_process_members(
 
 #[derive(Debug)]
 pub(crate) enum CgroupManagementPlacementError {
-    ParentNotExclusive { process_ids: Vec<u32> },
     ManagementNotEmpty { process_ids: Vec<u32> },
     ParentNotEmptyAfterMove { process_ids: Vec<u32> },
     Preflight(CgroupManagementParentPreflightError),
@@ -2782,10 +2781,6 @@ pub(crate) enum CgroupManagementPlacementError {
 impl std::fmt::Display for CgroupManagementPlacementError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::ParentNotExclusive { process_ids } => write!(
-                formatter,
-                "delegated cgroup parent must contain only the current process before relocation; found {process_ids:?}",
-            ),
             Self::ManagementNotEmpty { process_ids } => write!(
                 formatter,
                 "new management cgroup must be empty before relocation; found {process_ids:?}",
