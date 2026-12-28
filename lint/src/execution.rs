@@ -363,7 +363,7 @@ impl ExecutionBroker {
     }
 }
 
-struct CargoEnvironment {
+pub(crate) struct CargoEnvironment {
     home_path: PathBuf,
     target_base: PathBuf,
     target_directories: BTreeMap<PathBuf, TempDir>,
@@ -373,8 +373,19 @@ struct CargoEnvironment {
     _home: TempDir,
 }
 
+/// Host-resolved Cargo inputs shared by the local runner and Linux sandbox.
+/// Paths remain host paths here; the sandbox backend must map them through its
+/// own pinned mount plan before constructing Bubblewrap arguments.
+#[derive(Debug, Clone)]
+pub(crate) struct PreparedCargoLaunch {
+    pub(crate) executable: PathBuf,
+    pub(crate) arguments: Vec<OsString>,
+    pub(crate) working_directory: PathBuf,
+    pub(crate) environment: BTreeMap<OsString, OsString>,
+}
+
 impl CargoEnvironment {
-    fn new(project_root: &Path) -> Result<Self, ExecutionError> {
+    pub(crate) fn new(project_root: &Path) -> Result<Self, ExecutionError> {
         let project_root = canonical_project_root(project_root)?;
         let host_path = env::var_os("PATH").unwrap_or_default();
         let host_home = env::var_os("HOME")
@@ -651,6 +662,52 @@ impl CargoEnvironment {
 }
 
 impl CargoEnvironment {
+    /// Resolve a typed launch intent using the same isolated Cargo home,
+    /// toolchain allowlist, and per-project target directory as the local runner.
+    pub(crate) fn prepare_launch(
+        &mut self,
+        intent: &ExecutionLaunchIntent,
+    ) -> Result<PreparedCargoLaunch, ExecutionError> {
+        if intent.program != ExternalProgram::Cargo {
+            return Err(ExecutionError::InvalidDecision);
+        }
+        let manifest_root = intent.manifest_path.parent().unwrap_or(&intent.manifest_path);
+        let target_directory = self.target_dir_for(manifest_root)?;
+        let executable = match intent.program {
+            ExternalProgram::Cargo => self.cargo.clone(),
+        };
+        let mut arguments = intent.arguments.clone();
+        let insertion = arguments
+            .iter()
+            .position(|argument| argument == OsStr::new("--"))
+            .unwrap_or(arguments.len());
+        arguments.splice(
+            insertion..insertion,
+            [
+                OsString::from("--manifest-path"),
+                intent.manifest_path.as_os_str().to_os_string(),
+            ],
+        );
+        let mut environment = self.variables.clone();
+        match intent.environment {
+            EnvironmentPolicy::CargoAllowlist => {
+                environment.insert(
+                    OsString::from("CARGO_TARGET_DIR"),
+                    target_directory.into_os_string(),
+                );
+            }
+        }
+        if intent.operation == ExternalOperation::CargoVerification {
+            environment.insert(OsString::from("CARGO_NET_OFFLINE"), OsString::from("true"));
+        }
+        Ok(PreparedCargoLaunch {
+            executable,
+            arguments,
+            working_directory: self.home_path.clone(),
+            environment,
+        })
+    }
+
     fn target_dir_for(&mut self, manifest_root: &Path) -> Result<PathBuf, ExecutionError> {
         let root =
             fs::canonicalize(manifest_root).map_err(|error| ExecutionError::Environment {
@@ -1055,22 +1112,6 @@ struct SystemProcessRunner {
     environment: Mutex<Option<CargoEnvironment>>,
 }
 
-fn cargo_arguments(request: &ExecutionRequest) -> Vec<OsString> {
-    let mut arguments = request.arguments.clone();
-    let insertion = arguments
-        .iter()
-        .position(|argument| argument == OsStr::new("--"))
-        .unwrap_or(arguments.len());
-    arguments.splice(
-        insertion..insertion,
-        [
-            OsString::from("--manifest-path"),
-            request.manifest_path.as_os_str().to_os_string(),
-        ],
-    );
-    arguments
-}
-
 impl ProcessRunner for SystemProcessRunner {
     fn run(&self, request: &ExecutionRequest) -> Result<ExecutionOutput, ExecutionError> {
         if request.cancellation.is_cancelled() {
@@ -1087,34 +1128,18 @@ impl ProcessRunner for SystemProcessRunner {
             *guard = Some(CargoEnvironment::new(&self.project_root)?);
         }
         let environment = guard.as_mut().expect("environment initialized above");
-        let manifest_root = request
-            .manifest_path
-            .parent()
-            .unwrap_or(&request.manifest_path);
-        let target_directory = environment.target_dir_for(manifest_root)?;
-        let executable = match request.program {
-            ExternalProgram::Cargo => &environment.cargo,
-        };
+        let intent = ExecutionLaunchIntent::from(request);
+        let prepared = environment.prepare_launch(&intent)?;
 
-        let mut command = Command::new(executable);
+        let mut command = Command::new(&prepared.executable);
         command
-            .args(cargo_arguments(request))
-            .current_dir(&environment.home_path);
-        match request.environment {
-            EnvironmentPolicy::CargoAllowlist => {
-                command
-                    .env_clear()
-                    .envs(&environment.variables)
-                    .env("CARGO_TARGET_DIR", target_directory);
-            }
-        }
-        command
+            .args(&prepared.arguments)
+            .current_dir(&prepared.working_directory)
+            .env_clear()
+            .envs(&prepared.environment)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if request.operation == ExternalOperation::CargoVerification {
-            command.env("CARGO_NET_OFFLINE", "true");
-        }
 
         #[cfg(unix)]
         {
