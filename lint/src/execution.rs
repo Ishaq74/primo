@@ -308,6 +308,25 @@ impl ExecutionBroker {
         }
     }
 
+    /// Construct the production broker with an explicitly supplied sandbox backend.
+    ///
+    /// The ordinary local runner remains available only for operations whose
+    /// policy does not require the sandbox. Restricted operations are routed
+    /// exclusively through the backend and fail closed when its capabilities
+    /// do not satisfy the decision.
+    pub(crate) fn system_with_sandbox_backend(
+        project_root: &Path,
+        sandbox_backend: impl SandboxBackend + 'static,
+    ) -> Self {
+        Self {
+            runner: Box::new(SystemProcessRunner {
+                project_root: project_root.to_path_buf(),
+                environment: Mutex::new(None),
+            }),
+            sandbox_backend: Some(Box::new(sandbox_backend)),
+        }
+    }
+
     #[cfg(test)]
     fn with_sandbox_backend(
         runner: impl ProcessRunner + 'static,
