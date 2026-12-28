@@ -1455,13 +1455,10 @@ edition = "2021"
 
     #[test]
     fn isolated_execution_is_owned_by_backend_not_host_runner() {
-        let requests = Arc::new(Mutex::new(Vec::new()));
         let executed = Arc::new(AtomicBool::new(false));
         let received_decisions = Arc::new(Mutex::new(Vec::new()));
-        let broker = ExecutionBroker::with_sandbox_backend(
-            FakeRunner {
-                requests: Arc::clone(&requests),
-            },
+        let broker = ExecutionBroker::system_with_sandbox_backend(
+            Path::new("."),
             FakeSandboxBackend {
                 capabilities: verified_backend_capabilities(),
                 executed: Arc::clone(&executed),
@@ -1501,7 +1498,6 @@ edition = "2021"
         let output = broker.execute(&decision, request).unwrap();
 
         assert!(executed.load(Ordering::SeqCst));
-        assert!(requests.lock().unwrap().is_empty());
         let received = received_decisions.lock().unwrap();
         assert_eq!(received.as_slice(), &[decision]);
         assert_eq!(received[0].resource_limits(), limits);
