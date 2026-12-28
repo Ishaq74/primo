@@ -2751,6 +2751,201 @@ impl std::fmt::Display for CgroupManagementParentPreflightError {
 
 impl std::error::Error for CgroupManagementParentPreflightError {}
 
+/// Where the current supervisor is known to reside during management setup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SupervisorCgroupLocation {
+    Parent,
+    Management,
+    Unknown,
+    Removed,
+}
+
+/// Owns the retained handles and name for one management child cgroup.
+///
+/// This guard deliberately has no I/O in Drop. Callers must invoke the
+/// fallible cleanup method and retain the guard when cleanup needs retrying.
+pub(crate) struct CgroupManagementGuard {
+    parent: File,
+    management: File,
+    name: CgroupChildName,
+    process_id: u32,
+    location: SupervisorCgroupLocation,
+}
+
+impl CgroupManagementGuard {
+    /// Create an empty management child after validating the exclusive parent.
+    pub(crate) fn create(
+        parent: &File,
+        name: CgroupChildName,
+    ) -> Result<Self, CgroupManagementGuardError> {
+        let process_id = unsafe { libc::getpid() } as u32;
+        if process_id == 0 {
+            return Err(CgroupManagementGuardError::Placement(
+                CgroupProcessPlacementError::InvalidProcessId,
+            ));
+        }
+        let readiness = probe_cgroup_controller_readiness(parent)
+            .map_err(CgroupManagementGuardError::Readback)?;
+        let members = read_process_members(parent)
+            .map_err(CgroupManagementGuardError::Readback)?;
+        validate_cgroup_management_parent(&readiness, &members, process_id)
+            .map_err(CgroupManagementGuardError::Preflight)?;
+        let parent = parent.try_clone().map_err(CgroupManagementGuardError::CloneParent)?;
+        let management = create_cgroup_child(&parent, &name)
+            .map_err(CgroupManagementGuardError::Create)?;
+        Ok(Self {
+            parent,
+            management,
+            name,
+            process_id,
+            location: SupervisorCgroupLocation::Parent,
+        })
+    }
+
+    pub(crate) fn location(&self) -> SupervisorCgroupLocation {
+        self.location
+    }
+
+    /// Move the supervisor only after rechecking parent and destination state.
+    /// Any error leaves the location unknown until reconcile() reads both files.
+    pub(crate) fn move_supervisor_to_management(
+        &mut self,
+    ) -> Result<(), CgroupManagementGuardError> {
+        if self.location != SupervisorCgroupLocation::Parent {
+            return Err(CgroupManagementGuardError::InvalidState(self.location));
+        }
+        match move_current_process_to_management_cgroup(&self.parent, &self.management) {
+            Ok(()) => {
+                self.location = SupervisorCgroupLocation::Management;
+                Ok(())
+            }
+            Err(error) => {
+                self.location = SupervisorCgroupLocation::Unknown;
+                Err(CgroupManagementGuardError::Relocation(error))
+            }
+        }
+    }
+
+    /// Reconcile cached state against kernel-visible membership in both cgroups.
+    pub(crate) fn reconcile(&mut self) -> Result<SupervisorCgroupLocation, CgroupManagementGuardError> {
+        let parent = read_process_members(&self.parent)
+            .map_err(CgroupManagementGuardError::Readback)?;
+        let management = read_process_members(&self.management)
+            .map_err(CgroupManagementGuardError::Readback)?;
+        self.location = classify_supervisor_cgroup_location(
+            &parent,
+            &management,
+            self.process_id,
+        ).ok_or_else(|| CgroupManagementGuardError::AmbiguousMembership {
+            process_id: self.process_id,
+            parent: parent.into_iter().collect(),
+            management: management.into_iter().collect(),
+        })?;
+        Ok(self.location)
+    }
+
+    /// Restore the supervisor and remove the empty management child.
+    ///
+    /// The parent must have no controllers enabled for children. If removal
+    /// fails after the supervisor is restored, the guard remains usable and a
+    /// later call retries removal without moving the supervisor a second time.
+    pub(crate) fn restore_supervisor_and_remove(
+        &mut self,
+    ) -> Result<(), CgroupManagementGuardError> {
+        if self.location == SupervisorCgroupLocation::Removed {
+            return Ok(());
+        }
+        self.reconcile()?;
+        if self.location == SupervisorCgroupLocation::Management {
+            let readiness = probe_cgroup_controller_readiness(&self.parent)
+                .map_err(CgroupManagementGuardError::Readback)?;
+            if !readiness.enabled_for_children.is_empty() {
+                return Err(CgroupManagementGuardError::ControllersStillEnabled(
+                    readiness.enabled_for_children.into_iter().collect(),
+                ));
+            }
+            let parent_members = read_process_members(&self.parent)
+                .map_err(CgroupManagementGuardError::Readback)?;
+            if !parent_members.is_empty() {
+                return Err(CgroupManagementGuardError::ParentNotEmpty(
+                    parent_members.into_iter().collect(),
+                ));
+            }
+            move_process_to_cgroup(&self.parent, self.process_id)
+                .map_err(CgroupManagementGuardError::Placement)?;
+            self.location = SupervisorCgroupLocation::Unknown;
+            self.reconcile()?;
+            if self.location != SupervisorCgroupLocation::Parent {
+                return Err(CgroupManagementGuardError::InvalidState(self.location));
+            }
+        }
+        remove_empty_cgroup_child(&self.parent, &self.name)
+            .map_err(CgroupManagementGuardError::Remove)?;
+        self.location = SupervisorCgroupLocation::Removed;
+        Ok(())
+    }
+}
+
+fn classify_supervisor_cgroup_location(
+    parent: &BTreeSet<u32>,
+    management: &BTreeSet<u32>,
+    process_id: u32,
+) -> Option<SupervisorCgroupLocation> {
+    match (parent.contains(&process_id), management.contains(&process_id)) {
+        (true, false) => Some(SupervisorCgroupLocation::Parent),
+        (false, true) => Some(SupervisorCgroupLocation::Management),
+        _ => None,
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum CgroupManagementGuardError {
+    Preflight(CgroupManagementParentPreflightError),
+    CloneParent(io::Error),
+    Create(CgroupChildCreateError),
+    Readback(CgroupControllerReadinessError),
+    Relocation(CgroupManagementPlacementError),
+    Placement(CgroupProcessPlacementError),
+    ControllersStillEnabled(Vec<String>),
+    ParentNotEmpty(Vec<u32>),
+    AmbiguousMembership { process_id: u32, parent: Vec<u32>, management: Vec<u32> },
+    InvalidState(SupervisorCgroupLocation),
+    Remove(CgroupChildRemoveError),
+}
+
+impl std::fmt::Display for CgroupManagementGuardError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Preflight(source) => write!(formatter, "management cgroup preflight failed: {source}"),
+            Self::CloneParent(source) => write!(formatter, "retaining delegated cgroup parent handle: {source}"),
+            Self::Create(source) => write!(formatter, "creating management cgroup: {source}"),
+            Self::Readback(source) => write!(formatter, "reading management cgroup membership: {source}"),
+            Self::Relocation(source) => write!(formatter, "moving supervisor into management cgroup: {source}"),
+            Self::Placement(source) => write!(formatter, "restoring supervisor to delegated parent: {source}"),
+            Self::ControllersStillEnabled(controllers) => write!(formatter, "cannot restore supervisor while parent controllers remain enabled: {controllers:?}"),
+            Self::ParentNotEmpty(processes) => write!(formatter, "cannot restore supervisor into non-empty parent: {processes:?}"),
+            Self::AmbiguousMembership { process_id, parent, management } => write!(formatter, "cannot determine location of supervisor {process_id}; parent={parent:?}, management={management:?}"),
+            Self::InvalidState(location) => write!(formatter, "management cgroup operation is invalid in supervisor state {location:?}"),
+            Self::Remove(source) => write!(formatter, "removing management cgroup: {source}"),
+        }
+    }
+}
+
+impl std::error::Error for CgroupManagementGuardError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Preflight(source) => Some(source),
+            Self::CloneParent(source) => Some(source),
+            Self::Create(source) => Some(source),
+            Self::Readback(source) => Some(source),
+            Self::Relocation(source) => Some(source),
+            Self::Placement(source) => Some(source),
+            Self::Remove(source) => Some(source),
+            _ => None,
+        }
+    }
+}
+
 fn source_contains_only_current_process(
     process_ids: &BTreeSet<u32>,
     current_process_id: u32,
@@ -5189,6 +5384,17 @@ mod tests {
         )
         .is_err());
         assert!(!PathBuf::from(format!("/proc/{child_pid}")).exists());
+    }
+
+    #[test]
+    fn supervisor_location_reconciliation_requires_exactly_one_membership() {
+        let pid = 42;
+        let parent = [pid].into();
+        let management = BTreeSet::new();
+        assert_eq!(classify_supervisor_cgroup_location(&parent, &management, pid), Some(SupervisorCgroupLocation::Parent));
+        assert_eq!(classify_supervisor_cgroup_location(&management, &parent, pid), Some(SupervisorCgroupLocation::Management));
+        assert_eq!(classify_supervisor_cgroup_location(&management, &management, pid), None);
+        assert_eq!(classify_supervisor_cgroup_location(&parent, &parent, pid), None);
     }
 
     #[test]
