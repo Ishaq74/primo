@@ -589,6 +589,8 @@ Ce garde ne lance pas lui-même Bubblewrap et ne libère pas la lease parent : l
 
 Sa méthode `cleanup(timeout)` impose l'ordre inverse requis par cgroup v2 : tuer et retirer le cgroup d'exécution, libérer la lease du parent, puis replacer le superviseur et retirer le cgroup de gestion. Chaque champ n'est vidé qu'après confirmation de son étape ; une erreur laisse donc le propriétaire correspondant dans l'objet pour un nouvel appel. Si l'activation découvre des contrôleurs déjà actifs qui ne sont pas tous possédés par cette opération, la méthode refuse de continuer et conserve toute lease partielle pour nettoyage ; elle ne s'approprie jamais un état préexistant. L'appelant doit garder le contrôle exclusif du parent délégué pendant toute cette séquence.
 
+Le broker possède maintenant un constructeur de production `ExecutionBroker::system_with_sandbox_backend`. Il conserve le runner local pour les décisions qui ne demandent pas le backend et route les décisions restreintes exclusivement vers le backend fourni ; le test `isolated_execution_is_owned_by_backend_not_host_runner` utilise ce constructeur de production plutôt que le constructeur réservé aux tests. Ce point rend l'injection possible, mais ne constitue pas encore une implémentation Linux prête à l'emploi : la création du handle parent délégué, la résolution de l'environnement Cargo et la construction du plan de montages doivent encore être fournies par le futur adaptateur Linux.
+
 Le backend complet n'utilise toutefois pas encore ce chemin depuis
 `ExecutionBroker`. Le contrat de confiance du binaire et la sonde `--version`
 sont intégrés au lanceur, mais il manque encore le test d'intégration avec
