@@ -833,10 +833,6 @@ pub(crate) struct CgroupControllerLease {
 }
 
 impl CgroupControllerLease {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.activated.is_empty()
-    }
-
     pub(crate) fn owns_required_controllers(&self) -> bool {
         REQUIRED_CONTROLLERS.iter().all(|required| self.activated.contains(required))
     }
@@ -2941,13 +2937,18 @@ impl CgroupSandboxLifecycle {
     ) -> Result<Self, CgroupSandboxLifecycleError> {
         let management = CgroupManagementGuard::create(parent, management_name)
             .map_err(CgroupSandboxLifecycleError::Management)?;
-        Ok(Self { management, controllers: None, execution: None })
+        Ok(Self {
+            management,
+            controllers: None,
+            execution: None,
+        })
     }
 
     pub(crate) fn move_supervisor_to_management(
         &mut self,
     ) -> Result<(), CgroupSandboxLifecycleError> {
-        self.management.move_supervisor_to_management()
+        self.management
+            .move_supervisor_to_management()
             .map_err(CgroupSandboxLifecycleError::Management)
     }
 
@@ -2958,7 +2959,9 @@ impl CgroupSandboxLifecycle {
                 "controller lease is already present",
             ));
         }
-        let location = self.management.reconcile()
+        let location = self
+            .management
+            .reconcile()
             .map_err(CgroupSandboxLifecycleError::Management)?;
         if location != SupervisorCgroupLocation::Management {
             return Err(CgroupSandboxLifecycleError::InvalidState(
@@ -2973,7 +2976,7 @@ impl CgroupSandboxLifecycle {
             Ok(lease) => {
                 self.controllers = Some(lease);
                 Err(CgroupSandboxLifecycleError::ControllersNotOwned)
-            },
+            }
             Err(error) => {
                 self.controllers = error.residual_lease();
                 Err(CgroupSandboxLifecycleError::Controllers(error))
@@ -3001,20 +3004,24 @@ impl CgroupSandboxLifecycle {
             self.management.parent_directory(),
             execution_name,
             limits,
-        ).map_err(CgroupSandboxLifecycleError::Execution)?;
+        )
+        .map_err(CgroupSandboxLifecycleError::Execution)?;
         self.execution = Some(execution);
         let execution = self.execution.as_mut().ok_or(
             CgroupSandboxLifecycleError::InvalidState(
                 "execution guard disappeared during setup",
             ),
         )?;
-        execution.apply_limits().map_err(CgroupSandboxLifecycleError::Execution)
+        execution
+            .apply_limits()
+            .map_err(CgroupSandboxLifecycleError::Execution)
     }
 
     pub(crate) fn execution_directory(
         &self,
     ) -> Result<&File, CgroupSandboxLifecycleError> {
-        self.execution.as_ref()
+        self.execution
+            .as_ref()
             .ok_or(CgroupSandboxLifecycleError::InvalidState(
                 "execution cgroup has not been created",
             ))?
@@ -3028,13 +3035,15 @@ impl CgroupSandboxLifecycle {
         execution_kill_timeout: Duration,
     ) -> Result<(), CgroupSandboxLifecycleError> {
         if let Some(execution) = self.execution.as_mut() {
-            execution.kill_and_remove(execution_kill_timeout)
+            execution
+                .kill_and_remove(execution_kill_timeout)
                 .map_err(CgroupSandboxLifecycleError::Execution)?;
         }
         self.execution = None;
 
         if let Some(controllers) = self.controllers.as_mut() {
-            controllers.release(self.management.parent_directory())
+            controllers
+                .release(self.management.parent_directory())
                 .map_err(CgroupSandboxLifecycleError::Controllers)?;
         }
         self.controllers = None;
@@ -3056,10 +3065,18 @@ pub(crate) enum CgroupSandboxLifecycleError {
 impl std::fmt::Display for CgroupSandboxLifecycleError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Management(source) => write!(formatter, "managing supervisor cgroup lifecycle: {source}"),
-            Self::Controllers(source) => write!(formatter, "managing delegated cgroup controller lease: {source}"),
-            Self::Execution(source) => write!(formatter, "managing execution cgroup lifecycle: {source}"),
-            Self::ControllersNotOwned => formatter.write_str("required controllers were already enabled; this lifecycle cannot claim or safely release them"),
+            Self::Management(source) => {
+                write!(formatter, "managing supervisor cgroup lifecycle: {source}")
+            }
+            Self::Controllers(source) => {
+                write!(formatter, "managing delegated cgroup controller lease: {source}")
+            }
+            Self::Execution(source) => {
+                write!(formatter, "managing execution cgroup lifecycle: {source}")
+            }
+            Self::ControllersNotOwned => formatter.write_str(
+                "required controllers were already enabled; this lifecycle cannot claim or safely release them",
+            ),
             Self::InvalidState(message) => formatter.write_str(message),
         }
     }
@@ -5716,6 +5733,22 @@ mod tests {
         )
         .is_err());
         assert!(!PathBuf::from(format!("/proc/{child_pid}")).exists());
+    }
+
+    #[test]
+    fn controller_lease_requires_ownership_of_both_required_controllers() {
+        assert!(CgroupControllerLease {
+            activated: vec!["memory", "pids"],
+        }
+        .owns_required_controllers());
+        assert!(!CgroupControllerLease {
+            activated: vec!["memory"],
+        }
+        .owns_required_controllers());
+        assert!(!CgroupControllerLease {
+            activated: Vec::new(),
+        }
+        .owns_required_controllers());
     }
 
     #[test]
