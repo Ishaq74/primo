@@ -3031,9 +3031,16 @@ impl CgroupSandboxLifecycle {
         )
         .map_err(CgroupSandboxLifecycleError::Execution)?;
         self.execution = Some(execution);
+        self.apply_execution_limits()
+    }
+
+    /// Retry an interrupted or partially failed limit write on the retained child.
+    pub(crate) fn apply_execution_limits(
+        &mut self,
+    ) -> Result<(), CgroupSandboxLifecycleError> {
         let execution = self.execution.as_mut().ok_or(
             CgroupSandboxLifecycleError::InvalidState(
-                "execution guard disappeared during setup",
+                "execution cgroup has not been created",
             ),
         )?;
         execution
