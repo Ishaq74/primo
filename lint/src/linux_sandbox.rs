@@ -2838,8 +2838,12 @@ impl CgroupExecutionGuard {
         self.limits_applied && !self.removed
     }
 
-    pub(crate) fn directory(&self) -> &File {
-        &self.execution
+    /// Borrow the execution directory only after both limits were read back.
+    pub(crate) fn launch_directory(&self) -> Result<&File, CgroupExecutionGuardError> {
+        if !self.is_launch_ready() {
+            return Err(CgroupExecutionGuardError::LimitsNotVerified);
+        }
+        Ok(&self.execution)
     }
 
     /// Kill every process in the leaf, wait for populated=0, then remove it.
@@ -2879,6 +2883,7 @@ pub(crate) enum CgroupExecutionGuardError {
     Kill(CgroupKillError),
     Remove(CgroupChildRemoveError),
     AlreadyRemoved,
+    LimitsNotVerified,
 }
 
 impl std::fmt::Display for CgroupExecutionGuardError {
@@ -2892,6 +2897,7 @@ impl std::fmt::Display for CgroupExecutionGuardError {
             Self::Kill(source) => write!(formatter, "killing and waiting for execution cgroup: {source}"),
             Self::Remove(source) => write!(formatter, "removing execution cgroup: {source}"),
             Self::AlreadyRemoved => formatter.write_str("execution cgroup has already been removed"),
+            Self::LimitsNotVerified => formatter.write_str("execution cgroup limits have not been verified; launch is forbidden"),
         }
     }
 }
@@ -2905,7 +2911,7 @@ impl std::error::Error for CgroupExecutionGuardError {
             Self::Limits(source) => Some(source),
             Self::Kill(source) => Some(source),
             Self::Remove(source) => Some(source),
-            Self::ParentNotReady { .. } | Self::AlreadyRemoved => None,
+            Self::ParentNotReady { .. } | Self::AlreadyRemoved | Self::LimitsNotVerified => None,
         }
     }
 }
