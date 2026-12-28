@@ -585,6 +585,10 @@ La création du garde exige un parent `domain`, vide en processus, avec les deux
 
 Ce garde ne lance pas lui-même Bubblewrap et ne libère pas la lease parent : l'appelant doit lui passer le handle renvoyé par `launch_directory()`, attendre la fin de la supervision, puis appeler `kill_and_remove`. Ce n'est qu'après le retrait vérifié du cgroup d'exécution que la lease des contrôleurs du parent peut être libérée, puis que `CgroupManagementGuard::restore_supervisor_and_remove` peut restaurer le superviseur et supprimer son cgroup. Les tests ajoutés portent sur les préconditions pures ; ils ne remplacent pas un test réel sur cgroup v2 délégué.
 
+`CgroupSandboxLifecycle` assemble désormais les trois propriétaires sans transfert destructif des ressources. La séquence publique est volontairement explicite : créer le garde de gestion, déplacer et réconcilier le superviseur, activer les contrôleurs et conserver leur lease, créer le garde d'exécution puis vérifier ses limites. Le handle de lancement n'est accessible qu'une fois ces limites vérifiées.
+
+Sa méthode `cleanup(timeout)` impose l'ordre inverse requis par cgroup v2 : tuer et retirer le cgroup d'exécution, libérer la lease du parent, puis replacer le superviseur et retirer le cgroup de gestion. Chaque champ n'est vidé qu'après confirmation de son étape ; une erreur laisse donc le propriétaire correspondant dans l'objet pour un nouvel appel. Si l'activation découvre des contrôleurs déjà actifs qui ne sont pas tous possédés par cette opération, la méthode refuse de continuer et conserve toute lease partielle pour nettoyage ; elle ne s'approprie jamais un état préexistant. L'appelant doit garder le contrôle exclusif du parent délégué pendant toute cette séquence.
+
 Le backend complet n'utilise toutefois pas encore ce chemin depuis
 `ExecutionBroker`. Le contrat de confiance du binaire et la sonde `--version`
 sont intégrés au lanceur, mais il manque encore le test d'intégration avec
