@@ -2951,6 +2951,7 @@ pub(crate) struct CgroupSandboxLifecycle {
     controllers_ready: bool,
     execution: Option<CgroupExecutionGuard>,
     execution_limits: Option<ResourceLimits>,
+    execution_started: bool,
 }
 
 impl CgroupSandboxLifecycle {
@@ -2966,6 +2967,7 @@ impl CgroupSandboxLifecycle {
             controllers_ready: false,
             execution: None,
             execution_limits: None,
+            execution_started: false,
         })
     }
 
@@ -3063,21 +3065,33 @@ impl CgroupSandboxLifecycle {
             .map_err(CgroupSandboxLifecycleError::Execution)
     }
 
-    /// Launch Bubblewrap only against the execution handle owned by this lifecycle.
-    pub(crate) fn spawn_bubblewrap(
-        &self,
+    /// Launch and supervise exactly one Bubblewrap tree in the retained execution cgroup.
+    ///
+    /// The blocked child never escapes this method, so callers cannot accidentally
+    /// launch a second tree into the same resource domain or pair a child with a
+    /// different cgroup handle. Once launch has been attempted, this lifecycle
+    /// must be cleaned up before another execution can be prepared.
+    pub(crate) fn execute_bubblewrap(
+        &mut self,
         executable: &Path,
         mount_plan: &MountPlan,
         arguments: &[std::ffi::OsString],
         network_policy: NetworkPolicy,
-    ) -> Result<BlockedBubblewrap, CgroupSandboxLifecycleError> {
+        cancellation: &crate::execution::CancellationToken,
+    ) -> Result<crate::execution::ExecutionOutput, CgroupSandboxLifecycleError> {
+        if self.execution_started {
+            return Err(CgroupSandboxLifecycleError::InvalidState(
+                "Bubblewrap launch has already been attempted in this execution cgroup",
+            ));
+        }
         let cgroup_directory = self.execution_directory()?;
         let limits = self.execution_limits.ok_or(
             CgroupSandboxLifecycleError::InvalidState(
                 "execution resource limits are unavailable",
             ),
         )?;
-        spawn_blocked_bubblewrap(
+        self.execution_started = true;
+        let blocked = spawn_blocked_bubblewrap(
             executable,
             mount_plan,
             arguments,
@@ -3085,21 +3099,7 @@ impl CgroupSandboxLifecycle {
             limits,
             cgroup_directory,
         )
-        .map_err(CgroupSandboxLifecycleError::Launch)
-    }
-
-    /// Supervise Bubblewrap against the same retained execution cgroup handle.
-    pub(crate) fn supervise_bubblewrap(
-        &self,
-        blocked: BlockedBubblewrap,
-        cancellation: &crate::execution::CancellationToken,
-    ) -> Result<crate::execution::ExecutionOutput, CgroupSandboxLifecycleError> {
-        let cgroup_directory = self.execution_directory()?;
-        let limits = self.execution_limits.ok_or(
-            CgroupSandboxLifecycleError::InvalidState(
-                "execution resource limits are unavailable",
-            ),
-        )?;
+        .map_err(CgroupSandboxLifecycleError::Launch)?;
         supervise_blocked_bubblewrap(blocked, cgroup_directory, limits, cancellation)
             .map_err(CgroupSandboxLifecycleError::Supervision)
     }
@@ -3116,6 +3116,7 @@ impl CgroupSandboxLifecycle {
         }
         self.execution = None;
         self.execution_limits = None;
+        self.execution_started = false;
 
         if let Some(controllers) = self.controllers.as_mut() {
             controllers
