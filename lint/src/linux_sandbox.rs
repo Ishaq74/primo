@@ -2637,6 +2637,127 @@ pub(crate) fn move_current_process_to_cgroup(
     move_process_to_cgroup(cgroup_directory, process_id)
 }
 
+/// Move the current Primo process out of its delegated parent before enabling
+/// domain controllers there.
+///
+/// The caller must have created `management` as a direct child of `parent`
+/// and exclusively control the parent for the whole operation. Before moving,
+/// the parent must contain exactly this process and management must be empty.
+/// After moving, the parent is read back and must be empty. If that final
+/// invariant fails, this helper attempts to move Primo back before returning.
+pub(crate) fn move_current_process_to_management_cgroup(
+    parent: &File,
+    management: &File,
+) -> Result<(), CgroupManagementPlacementError> {
+    let process_id = unsafe { libc::getpid() } as u32;
+    if process_id == 0 {
+        return Err(CgroupManagementPlacementError::Placement(
+            CgroupProcessPlacementError::InvalidProcessId,
+        ));
+    }
+
+    let parent_members = read_process_members(parent)
+        .map_err(CgroupManagementPlacementError::Readback)?;
+    if !source_contains_only_current_process(&parent_members, process_id) {
+        return Err(CgroupManagementPlacementError::ParentNotExclusive {
+            process_ids: parent_members.into_iter().collect(),
+        });
+    }
+
+    let management_members = read_process_members(management)
+        .map_err(CgroupManagementPlacementError::Readback)?;
+    if !management_members.is_empty() {
+        return Err(CgroupManagementPlacementError::ManagementNotEmpty {
+            process_ids: management_members.into_iter().collect(),
+        });
+    }
+
+    move_process_to_cgroup(management, process_id)
+        .map_err(CgroupManagementPlacementError::Placement)?;
+
+    match read_process_members(parent) {
+        Ok(remaining) if remaining.is_empty() => Ok(()),
+        result => {
+            let cause = match result {
+                Ok(process_ids) => CgroupManagementPlacementError::ParentNotEmptyAfterMove {
+                    process_ids: process_ids.into_iter().collect(),
+                },
+                Err(error) => CgroupManagementPlacementError::Readback(error),
+            };
+            match move_process_to_cgroup(parent, process_id) {
+                Ok(()) => Err(cause),
+                Err(rollback) => Err(CgroupManagementPlacementError::Rollback {
+                    cause: Box::new(cause),
+                    rollback,
+                }),
+            }
+        }
+    }
+}
+
+fn source_contains_only_current_process(
+    process_ids: &BTreeSet<u32>,
+    current_process_id: u32,
+) -> bool {
+    process_ids.len() == 1 && process_ids.contains(&current_process_id)
+}
+
+fn read_process_members(
+    cgroup_directory: &File,
+) -> Result<BTreeSet<u32>, CgroupControllerReadinessError> {
+    let contents = read_control_text(cgroup_directory, "cgroup.procs")?;
+    parse_cgroup_process_ids(&contents)
+}
+
+#[derive(Debug)]
+pub(crate) enum CgroupManagementPlacementError {
+    ParentNotExclusive { process_ids: Vec<u32> },
+    ManagementNotEmpty { process_ids: Vec<u32> },
+    ParentNotEmptyAfterMove { process_ids: Vec<u32> },
+    Placement(CgroupProcessPlacementError),
+    Readback(CgroupControllerReadinessError),
+    Rollback {
+        cause: Box<CgroupManagementPlacementError>,
+        rollback: CgroupProcessPlacementError,
+    },
+}
+
+impl std::fmt::Display for CgroupManagementPlacementError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ParentNotExclusive { process_ids } => write!(
+                formatter,
+                "delegated cgroup parent must contain only the current process before relocation; found {process_ids:?}",
+            ),
+            Self::ManagementNotEmpty { process_ids } => write!(
+                formatter,
+                "new management cgroup must be empty before relocation; found {process_ids:?}",
+            ),
+            Self::ParentNotEmptyAfterMove { process_ids } => write!(
+                formatter,
+                "delegated cgroup parent still contains processes after relocation: {process_ids:?}",
+            ),
+            Self::Placement(source) => write!(formatter, "moving supervisor into management cgroup: {source}"),
+            Self::Readback(source) => write!(formatter, "checking cgroup membership during supervisor relocation: {source}"),
+            Self::Rollback { cause, rollback } => write!(
+                formatter,
+                "{cause}; moving supervisor back to the original parent also failed: {rollback}",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CgroupManagementPlacementError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Placement(source) => Some(source),
+            Self::Readback(source) => Some(source),
+            Self::Rollback { cause, .. } => Some(cause.as_ref()),
+            _ => None,
+        }
+    }
+}
+
 /// Move one process into its configured cgroup and verify membership.
 ///
 /// If this is an untrusted launcher, the caller must keep its exec barrier
@@ -4514,6 +4635,14 @@ mod tests {
             parse_cgroup_process_ids("123\n0\n"),
             Err(CgroupControllerReadinessError::InvalidProcessId(_))
         ));
+    }
+
+    #[test]
+    fn management_relocation_requires_parent_to_contain_only_current_process() {
+        assert!(source_contains_only_current_process(&BTreeSet::from([42]), 42));
+        assert!(!source_contains_only_current_process(&BTreeSet::new(), 42));
+        assert!(!source_contains_only_current_process(&BTreeSet::from([41, 42]), 42));
+        assert!(!source_contains_only_current_process(&BTreeSet::from([41]), 42));
     }
 
     #[test]
