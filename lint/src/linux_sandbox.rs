@@ -2796,6 +2796,7 @@ pub(crate) struct CgroupExecutionGuard {
     name: CgroupChildName,
     limits: CgroupLimitPlan,
     limits_applied: bool,
+    removed: bool,
 }
 
 impl CgroupExecutionGuard {
@@ -2817,12 +2818,15 @@ impl CgroupExecutionGuard {
         let parent = parent.try_clone().map_err(CgroupExecutionGuardError::CloneParent)?;
         let execution = create_cgroup_child(&parent, &name)
             .map_err(CgroupExecutionGuardError::Create)?;
-        Ok(Self { parent, execution, name, limits, limits_applied: false })
+        Ok(Self { parent, execution, name, limits, limits_applied: false, removed: false })
     }
 
     /// Apply both resource limits and mark the leaf launch-ready only after read-back.
     /// A failed partial write leaves the guard intact; retrying writes the same values.
     pub(crate) fn apply_limits(&mut self) -> Result<(), CgroupExecutionGuardError> {
+        if self.removed {
+            return Err(CgroupExecutionGuardError::AlreadyRemoved);
+        }
         self.limits_applied = false;
         self.limits.apply_and_verify(&self.execution)
             .map_err(CgroupExecutionGuardError::Limits)?;
@@ -2831,7 +2835,7 @@ impl CgroupExecutionGuard {
     }
 
     pub(crate) fn is_launch_ready(&self) -> bool {
-        self.limits_applied
+        self.limits_applied && !self.removed
     }
 
     pub(crate) fn directory(&self) -> &File {
@@ -2844,12 +2848,17 @@ impl CgroupExecutionGuard {
         &mut self,
         timeout: Duration,
     ) -> Result<(), CgroupExecutionGuardError> {
+        if self.removed {
+            return Ok(());
+        }
         verify_cgroup_child_handle_identity(&self.parent, &self.name, &self.execution)
             .map_err(CgroupExecutionGuardError::Remove)?;
         kill_cgroup_processes_and_wait(&self.execution, timeout)
             .map_err(CgroupExecutionGuardError::Kill)?;
         remove_empty_cgroup_child(&self.parent, &self.name)
             .map_err(CgroupExecutionGuardError::Remove)?;
+        self.removed = true;
+        self.limits_applied = false;
         Ok(())
     }
 }
@@ -2869,6 +2878,7 @@ pub(crate) enum CgroupExecutionGuardError {
     Limits(CgroupLimitApplyError),
     Kill(CgroupKillError),
     Remove(CgroupChildRemoveError),
+    AlreadyRemoved,
 }
 
 impl std::fmt::Display for CgroupExecutionGuardError {
@@ -2881,6 +2891,7 @@ impl std::fmt::Display for CgroupExecutionGuardError {
             Self::Limits(source) => write!(formatter, "applying execution cgroup limits: {source}"),
             Self::Kill(source) => write!(formatter, "killing and waiting for execution cgroup: {source}"),
             Self::Remove(source) => write!(formatter, "removing execution cgroup: {source}"),
+            Self::AlreadyRemoved => formatter.write_str("execution cgroup has already been removed"),
         }
     }
 }
@@ -2894,7 +2905,7 @@ impl std::error::Error for CgroupExecutionGuardError {
             Self::Limits(source) => Some(source),
             Self::Kill(source) => Some(source),
             Self::Remove(source) => Some(source),
-            Self::ParentNotReady { .. } => None,
+            Self::ParentNotReady { .. } | Self::AlreadyRemoved => None,
         }
     }
 }
