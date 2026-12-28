@@ -3060,6 +3060,39 @@ impl CgroupSandboxLifecycle {
             .map_err(CgroupSandboxLifecycleError::Execution)
     }
 
+    /// Launch Bubblewrap only against the execution handle owned by this lifecycle.
+    pub(crate) fn spawn_bubblewrap(
+        &self,
+        executable: &Path,
+        mount_plan: &MountPlan,
+        arguments: &[std::ffi::OsString],
+        network_policy: NetworkPolicy,
+        limits: ResourceLimits,
+    ) -> Result<BlockedBubblewrap, CgroupSandboxLifecycleError> {
+        let cgroup_directory = self.execution_directory()?;
+        spawn_blocked_bubblewrap(
+            executable,
+            mount_plan,
+            arguments,
+            network_policy,
+            limits,
+            cgroup_directory,
+        )
+        .map_err(CgroupSandboxLifecycleError::Launch)
+    }
+
+    /// Supervise Bubblewrap against the same retained execution cgroup handle.
+    pub(crate) fn supervise_bubblewrap(
+        &self,
+        blocked: BlockedBubblewrap,
+        limits: ResourceLimits,
+        cancellation: &crate::execution::CancellationToken,
+    ) -> Result<crate::execution::ExecutionOutput, CgroupSandboxLifecycleError> {
+        let cgroup_directory = self.execution_directory()?;
+        supervise_blocked_bubblewrap(blocked, cgroup_directory, limits, cancellation)
+            .map_err(CgroupSandboxLifecycleError::Supervision)
+    }
+
     /// Clean up in dependency order; every failed stage remains owned for retry.
     pub(crate) fn cleanup(
         &mut self,
@@ -3091,6 +3124,8 @@ pub(crate) enum CgroupSandboxLifecycleError {
     Management(CgroupManagementGuardError),
     Controllers(CgroupControllerActivationError),
     Execution(CgroupExecutionGuardError),
+    Launch(CgroupBlockedLaunchError),
+    Supervision(crate::execution::ExecutionError),
     ControllersNotOwned,
     InvalidState(&'static str),
 }
@@ -3107,6 +3142,8 @@ impl std::fmt::Display for CgroupSandboxLifecycleError {
             Self::Execution(source) => {
                 write!(formatter, "managing execution cgroup lifecycle: {source}")
             }
+            Self::Launch(source) => write!(formatter, "launching Bubblewrap: {source}"),
+            Self::Supervision(source) => write!(formatter, "supervising Bubblewrap: {source}"),
             Self::ControllersNotOwned => formatter.write_str(
                 "required controllers were already enabled; this lifecycle cannot claim or safely release them",
             ),
@@ -3121,6 +3158,8 @@ impl std::error::Error for CgroupSandboxLifecycleError {
             Self::Management(source) => Some(source),
             Self::Controllers(source) => Some(source),
             Self::Execution(source) => Some(source),
+            Self::Launch(source) => Some(source),
+            Self::Supervision(source) => Some(source),
             Self::ControllersNotOwned | Self::InvalidState(_) => None,
         }
     }
