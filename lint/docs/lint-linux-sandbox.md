@@ -579,6 +579,12 @@ kill du processus direct en preuve que tout le sous-arbre a disparu. Les tests u
 désarmement sans kill et le kill sur EOF. Le test avec un vrai cgroup délégué
 reste nécessaire.
 
+Le cycle de vie possède maintenant un second garde, `CgroupExecutionGuard`, destiné au cgroup d'exécution frère du cgroup de gestion (tous deux enfants du parent délégué). Cette disposition est importante : le superviseur reste dans le cgroup de gestion, tandis que le parent distribue les contrôleurs `memory` et `pids` à ses enfants ; le cgroup d'exécution peut ainsi recevoir les limites sans placer le superviseur dans un cgroup qui distribue lui-même des contrôleurs.
+
+La création du garde exige un parent `domain`, vide en processus, avec les deux contrôleurs requis effectivement activés pour ses enfants. `apply_limits()` applique `memory.max` et `pids.max` et ne marque le garde prêt qu'après lecture exacte des deux valeurs. L'accès destiné au lancement (`launch_directory()`) est refusé tant que cette vérification n'a pas réussi. En cas d'écriture partielle, le garde reste possédé et une nouvelle tentative réapplique les mêmes valeurs. `kill_and_remove(timeout)` vérifie l'identité du child, écrit `cgroup.kill`, attend `cgroup.events populated=0`, puis retire le child ; toute erreur conserve le garde pour permettre une nouvelle tentative. L'opération réussie devient idempotente.
+
+Ce garde ne lance pas lui-même Bubblewrap et ne libère pas la lease parent : l'appelant doit lui passer le handle renvoyé par `launch_directory()`, attendre la fin de la supervision, puis appeler `kill_and_remove`. Ce n'est qu'après le retrait vérifié du cgroup d'exécution que la lease des contrôleurs du parent peut être libérée, puis que `CgroupManagementGuard::restore_supervisor_and_remove` peut restaurer le superviseur et supprimer son cgroup. Les tests ajoutés portent sur les préconditions pures ; ils ne remplacent pas un test réel sur cgroup v2 délégué.
+
 Le backend complet n'utilise toutefois pas encore ce chemin depuis
 `ExecutionBroker`. Le contrat de confiance du binaire et la sonde `--version`
 sont intégrés au lanceur, mais il manque encore le test d'intégration avec
