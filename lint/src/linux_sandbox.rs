@@ -2950,6 +2950,7 @@ pub(crate) struct CgroupSandboxLifecycle {
     controllers: Option<CgroupControllerLease>,
     controllers_ready: bool,
     execution: Option<CgroupExecutionGuard>,
+    execution_limits: Option<ResourceLimits>,
 }
 
 impl CgroupSandboxLifecycle {
@@ -2964,6 +2965,7 @@ impl CgroupSandboxLifecycle {
             controllers: None,
             controllers_ready: false,
             execution: None,
+            execution_limits: None,
         })
     }
 
@@ -3012,7 +3014,7 @@ impl CgroupSandboxLifecycle {
     pub(crate) fn create_execution(
         &mut self,
         execution_name: CgroupChildName,
-        limits: CgroupLimitPlan,
+        limits: ResourceLimits,
     ) -> Result<(), CgroupSandboxLifecycleError> {
         if !self.controllers_ready {
             return Err(CgroupSandboxLifecycleError::InvalidState(
@@ -3027,10 +3029,11 @@ impl CgroupSandboxLifecycle {
         let execution = CgroupExecutionGuard::create(
             self.management.parent_directory(),
             execution_name,
-            limits,
+            CgroupLimitPlan::from_resource_limits(limits),
         )
         .map_err(CgroupSandboxLifecycleError::Execution)?;
         self.execution = Some(execution);
+        self.execution_limits = Some(limits);
         self.apply_execution_limits()
     }
 
@@ -3067,9 +3070,13 @@ impl CgroupSandboxLifecycle {
         mount_plan: &MountPlan,
         arguments: &[std::ffi::OsString],
         network_policy: NetworkPolicy,
-        limits: ResourceLimits,
     ) -> Result<BlockedBubblewrap, CgroupSandboxLifecycleError> {
         let cgroup_directory = self.execution_directory()?;
+        let limits = self.execution_limits.ok_or(
+            CgroupSandboxLifecycleError::InvalidState(
+                "execution resource limits are unavailable",
+            ),
+        )?;
         spawn_blocked_bubblewrap(
             executable,
             mount_plan,
@@ -3085,10 +3092,14 @@ impl CgroupSandboxLifecycle {
     pub(crate) fn supervise_bubblewrap(
         &self,
         blocked: BlockedBubblewrap,
-        limits: ResourceLimits,
         cancellation: &crate::execution::CancellationToken,
     ) -> Result<crate::execution::ExecutionOutput, CgroupSandboxLifecycleError> {
         let cgroup_directory = self.execution_directory()?;
+        let limits = self.execution_limits.ok_or(
+            CgroupSandboxLifecycleError::InvalidState(
+                "execution resource limits are unavailable",
+            ),
+        )?;
         supervise_blocked_bubblewrap(blocked, cgroup_directory, limits, cancellation)
             .map_err(CgroupSandboxLifecycleError::Supervision)
     }
@@ -3104,6 +3115,7 @@ impl CgroupSandboxLifecycle {
                 .map_err(CgroupSandboxLifecycleError::Execution)?;
         }
         self.execution = None;
+        self.execution_limits = None;
 
         if let Some(controllers) = self.controllers.as_mut() {
             controllers
