@@ -833,6 +833,10 @@ pub(crate) struct CgroupControllerLease {
 }
 
 impl CgroupControllerLease {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.activated.is_empty()
+    }
+
     pub(crate) fn release(
         &mut self,
         parent: &File,
@@ -2916,6 +2920,151 @@ impl std::error::Error for CgroupExecutionGuardError {
     }
 }
 
+/// Coordinates the ordered ownership of management, controller and execution resources.
+///
+/// This object performs no implicit cleanup in Drop. On any failure, its fields
+/// retain the handles and leases needed for an explicit cleanup retry.
+pub(crate) struct CgroupSandboxLifecycle {
+    management: CgroupManagementGuard,
+    controllers: Option<CgroupControllerLease>,
+    execution: Option<CgroupExecutionGuard>,
+}
+
+impl CgroupSandboxLifecycle {
+    pub(crate) fn create(
+        parent: &File,
+        management_name: CgroupChildName,
+    ) -> Result<Self, CgroupSandboxLifecycleError> {
+        let management = CgroupManagementGuard::create(parent, management_name)
+            .map_err(CgroupSandboxLifecycleError::Management)?;
+        Ok(Self { management, controllers: None, execution: None })
+    }
+
+    pub(crate) fn move_supervisor_to_management(
+        &mut self,
+    ) -> Result<(), CgroupSandboxLifecycleError> {
+        self.management.move_supervisor_to_management()
+            .map_err(CgroupSandboxLifecycleError::Management)
+    }
+
+    /// Activate and retain only the controllers this lifecycle operation owns.
+    pub(crate) fn activate_controllers(&mut self) -> Result<(), CgroupSandboxLifecycleError> {
+        if self.controllers.is_some() {
+            return Err(CgroupSandboxLifecycleError::InvalidState(
+                "controller lease is already present",
+            ));
+        }
+        let location = self.management.reconcile()
+            .map_err(CgroupSandboxLifecycleError::Management)?;
+        if location != SupervisorCgroupLocation::Management {
+            return Err(CgroupSandboxLifecycleError::InvalidState(
+                "supervisor must be in the management cgroup before controller activation",
+            ));
+        }
+        match enable_required_cgroup_controllers(self.management.parent_directory()) {
+            Ok(lease) if !lease.is_empty() => {
+                self.controllers = Some(lease);
+                Ok(())
+            }
+            Ok(_) => Err(CgroupSandboxLifecycleError::ControllersNotOwned),
+            Err(error) => {
+                self.controllers = error.residual_lease();
+                Err(CgroupSandboxLifecycleError::Controllers(error))
+            }
+        }
+    }
+
+    /// Create and limit the execution sibling. A partial setup remains owned here.
+    pub(crate) fn create_execution(
+        &mut self,
+        execution_name: CgroupChildName,
+        limits: CgroupLimitPlan,
+    ) -> Result<(), CgroupSandboxLifecycleError> {
+        if self.controllers.is_none() {
+            return Err(CgroupSandboxLifecycleError::InvalidState(
+                "controller lease must be held before creating the execution cgroup",
+            ));
+        }
+        if self.execution.is_some() {
+            return Err(CgroupSandboxLifecycleError::InvalidState(
+                "execution cgroup already exists",
+            ));
+        }
+        let execution = CgroupExecutionGuard::create(
+            self.management.parent_directory(),
+            execution_name,
+            limits,
+        ).map_err(CgroupSandboxLifecycleError::Execution)?;
+        self.execution = Some(execution);
+        self.execution.as_mut().expect("execution guard was just stored")
+            .apply_limits().map_err(CgroupSandboxLifecycleError::Execution)
+    }
+
+    pub(crate) fn execution_directory(
+        &self,
+    ) -> Result<&File, CgroupSandboxLifecycleError> {
+        self.execution.as_ref()
+            .ok_or(CgroupSandboxLifecycleError::InvalidState(
+                "execution cgroup has not been created",
+            ))?
+            .launch_directory()
+            .map_err(CgroupSandboxLifecycleError::Execution)
+    }
+
+    /// Clean up in dependency order; every failed stage remains owned for retry.
+    pub(crate) fn cleanup(
+        &mut self,
+        execution_kill_timeout: Duration,
+    ) -> Result<(), CgroupSandboxLifecycleError> {
+        if let Some(execution) = self.execution.as_mut() {
+            execution.kill_and_remove(execution_kill_timeout)
+                .map_err(CgroupSandboxLifecycleError::Execution)?;
+        }
+        self.execution = None;
+
+        if let Some(controllers) = self.controllers.as_mut() {
+            controllers.release(self.management.parent_directory())
+                .map_err(CgroupSandboxLifecycleError::Controllers)?;
+        }
+        self.controllers = None;
+
+        self.management.restore_supervisor_and_remove()
+            .map_err(CgroupSandboxLifecycleError::Management)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum CgroupSandboxLifecycleError {
+    Management(CgroupManagementGuardError),
+    Controllers(CgroupControllerActivationError),
+    Execution(CgroupExecutionGuardError),
+    ControllersNotOwned,
+    InvalidState(&'static str),
+}
+
+impl std::fmt::Display for CgroupSandboxLifecycleError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Management(source) => write!(formatter, "managing supervisor cgroup lifecycle: {source}"),
+            Self::Controllers(source) => write!(formatter, "managing delegated cgroup controller lease: {source}"),
+            Self::Execution(source) => write!(formatter, "managing execution cgroup lifecycle: {source}"),
+            Self::ControllersNotOwned => formatter.write_str("required controllers were already enabled; this lifecycle cannot claim or safely release them"),
+            Self::InvalidState(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for CgroupSandboxLifecycleError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Management(source) => Some(source),
+            Self::Controllers(source) => Some(source),
+            Self::Execution(source) => Some(source),
+            Self::ControllersNotOwned | Self::InvalidState(_) => None,
+        }
+    }
+}
+
 /// Where the current supervisor is known to reside during management setup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SupervisorCgroupLocation {
@@ -2969,6 +3118,10 @@ impl CgroupManagementGuard {
 
     pub(crate) fn location(&self) -> SupervisorCgroupLocation {
         self.location
+    }
+
+    pub(crate) fn parent_directory(&self) -> &File {
+        &self.parent
     }
 
     /// Move the supervisor only after rechecking parent and destination state.
