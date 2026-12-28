@@ -837,6 +837,10 @@ impl CgroupControllerLease {
         self.activated.is_empty()
     }
 
+    pub(crate) fn owns_required_controllers(&self) -> bool {
+        REQUIRED_CONTROLLERS.iter().all(|required| self.activated.contains(required))
+    }
+
     pub(crate) fn release(
         &mut self,
         parent: &File,
@@ -2962,11 +2966,14 @@ impl CgroupSandboxLifecycle {
             ));
         }
         match enable_required_cgroup_controllers(self.management.parent_directory()) {
-            Ok(lease) if !lease.is_empty() => {
+            Ok(lease) if lease.owns_required_controllers() => {
                 self.controllers = Some(lease);
                 Ok(())
             }
-            Ok(_) => Err(CgroupSandboxLifecycleError::ControllersNotOwned),
+            Ok(lease) => {
+                self.controllers = Some(lease);
+                Err(CgroupSandboxLifecycleError::ControllersNotOwned)
+            },
             Err(error) => {
                 self.controllers = error.residual_lease();
                 Err(CgroupSandboxLifecycleError::Controllers(error))
@@ -2996,8 +3003,12 @@ impl CgroupSandboxLifecycle {
             limits,
         ).map_err(CgroupSandboxLifecycleError::Execution)?;
         self.execution = Some(execution);
-        self.execution.as_mut().expect("execution guard was just stored")
-            .apply_limits().map_err(CgroupSandboxLifecycleError::Execution)
+        let execution = self.execution.as_mut().ok_or(
+            CgroupSandboxLifecycleError::InvalidState(
+                "execution guard disappeared during setup",
+            ),
+        )?;
+        execution.apply_limits().map_err(CgroupSandboxLifecycleError::Execution)
     }
 
     pub(crate) fn execution_directory(
