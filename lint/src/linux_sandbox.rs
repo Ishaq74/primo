@@ -2695,6 +2695,63 @@ pub(crate) fn move_current_process_to_management_cgroup(
     }
 }
 
+/// Validate the delegated parent before creating a management child.
+///
+/// The first lifecycle manager requires an exclusive, controller-free parent:
+/// the supervisor is its sole process, no controller is already enabled for
+/// children, and both controllers needed by the execution child are available.
+/// This is a point-in-time check, so the caller must retain exclusive control
+/// of the parent for the entire lifecycle.
+pub(crate) fn validate_cgroup_management_parent(
+    readiness: &CgroupControllerReadiness,
+    process_ids: &BTreeSet<u32>,
+    current_process_id: u32,
+) -> Result<(), CgroupManagementParentPreflightError> {
+    if readiness.cgroup_type != "domain" {
+        return Err(CgroupManagementParentPreflightError::NotDomain);
+    }
+    if !source_contains_only_current_process(process_ids, current_process_id) {
+        return Err(CgroupManagementParentPreflightError::ParentNotExclusive {
+            process_ids: process_ids.iter().copied().collect(),
+        });
+    }
+    if !readiness.enabled_for_children.is_empty() {
+        return Err(CgroupManagementParentPreflightError::ControllersAlreadyEnabled {
+            controllers: readiness.enabled_for_children.iter().cloned().collect(),
+        });
+    }
+    let missing: Vec<&'static str> = REQUIRED_CONTROLLERS
+        .iter()
+        .copied()
+        .filter(|controller| !readiness.available_controllers.contains(*controller))
+        .collect();
+    if !missing.is_empty() {
+        return Err(CgroupManagementParentPreflightError::MissingControllers { controllers: missing });
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CgroupManagementParentPreflightError {
+    NotDomain,
+    ParentNotExclusive { process_ids: Vec<u32> },
+    ControllersAlreadyEnabled { controllers: Vec<String> },
+    MissingControllers { controllers: Vec<&'static str> },
+}
+
+impl std::fmt::Display for CgroupManagementParentPreflightError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotDomain => formatter.write_str("delegated cgroup parent must be a domain cgroup"),
+            Self::ParentNotExclusive { process_ids } => write!(formatter, "delegated cgroup parent must contain only the current supervisor; found {process_ids:?}"),
+            Self::ControllersAlreadyEnabled { controllers } => write!(formatter, "delegated cgroup parent already has child controllers enabled: {controllers:?}"),
+            Self::MissingControllers { controllers } => write!(formatter, "delegated cgroup parent lacks required controllers: {controllers:?}"),
+        }
+    }
+}
+
+impl std::error::Error for CgroupManagementParentPreflightError {}
+
 fn source_contains_only_current_process(
     process_ids: &BTreeSet<u32>,
     current_process_id: u32,
@@ -5135,6 +5192,39 @@ mod tests {
         )
         .is_err());
         assert!(!PathBuf::from(format!("/proc/{child_pid}")).exists());
+    }
+
+    #[test]
+    fn management_parent_preflight_requires_exclusive_controller_free_parent() {
+        let readiness = |enabled: &[&str]| CgroupControllerReadiness {
+            cgroup_type: "domain".to_owned(),
+            process_count: 1,
+            available_controllers: ["memory".to_owned(), "pids".to_owned()].into(),
+            enabled_for_children: enabled.iter().map(|value| (*value).to_owned()).collect(),
+        };
+        let current = 42;
+        let only_current = [current].into();
+        assert!(validate_cgroup_management_parent(&readiness(&[]), &only_current, current).is_ok());
+        assert!(matches!(
+            validate_cgroup_management_parent(&readiness(&["memory"]), &only_current, current),
+            Err(CgroupManagementParentPreflightError::ControllersAlreadyEnabled { .. })
+        ));
+        assert!(matches!(
+            validate_cgroup_management_parent(&readiness(&[]), &[current, 43].into(), current),
+            Err(CgroupManagementParentPreflightError::ParentNotExclusive { .. })
+        ));
+        let mut missing = readiness(&[]);
+        missing.available_controllers.remove("pids");
+        assert!(matches!(
+            validate_cgroup_management_parent(&missing, &only_current, current),
+            Err(CgroupManagementParentPreflightError::MissingControllers { .. })
+        ));
+        let mut threaded = readiness(&[]);
+        threaded.cgroup_type = "threaded".to_owned();
+        assert!(matches!(
+            validate_cgroup_management_parent(&threaded, &only_current, current),
+            Err(CgroupManagementParentPreflightError::NotDomain)
+        ));
     }
 
     #[test]
