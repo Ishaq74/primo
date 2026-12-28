@@ -2856,14 +2856,14 @@ impl CgroupManagementGuard {
             return Ok(());
         }
         self.reconcile()?;
+        let readiness = probe_cgroup_controller_readiness(&self.parent)
+            .map_err(CgroupManagementGuardError::Readback)?;
+        if !readiness.enabled_for_children.is_empty() {
+            return Err(CgroupManagementGuardError::ControllersStillEnabled(
+                readiness.enabled_for_children.into_iter().collect(),
+            ));
+        }
         if self.location == SupervisorCgroupLocation::Management {
-            let readiness = probe_cgroup_controller_readiness(&self.parent)
-                .map_err(CgroupManagementGuardError::Readback)?;
-            if !readiness.enabled_for_children.is_empty() {
-                return Err(CgroupManagementGuardError::ControllersStillEnabled(
-                    readiness.enabled_for_children.into_iter().collect(),
-                ));
-            }
             let parent_members = read_process_members(&self.parent)
                 .map_err(CgroupManagementGuardError::Readback)?;
             if !parent_members.is_empty() {
